@@ -1,5 +1,7 @@
 # Papo na nuvem: servidor Papo + LiveKit (chamadas) + Caddy (HTTPS automático).
 # Use o install.sh, que prepara tudo e sobe os serviços.
+# Com LIVEKIT_PUBLIC_URL no .env (LiveKit Cloud), as chamadas vão pelo LiveKit Cloud e o
+# serviço "livekit" daqui não sobe (ele só roda com o perfil "livekit-local").
 services:
   papo:
     build: ../server
@@ -12,6 +14,7 @@ services:
       LIVEKIT_INTERNAL_URL: http://127.0.0.1:7880
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
     volumes:
@@ -19,6 +22,7 @@ services:
 
   livekit:
     image: livekit/livekit-server:v1.13.11
+    profiles: ["livekit-local"]
     restart: unless-stopped
     network_mode: host
     command: --config /etc/livekit.yaml

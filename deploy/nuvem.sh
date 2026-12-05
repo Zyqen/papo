@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Instala (ou atualiza) o servidor do Papo numa máquina na nuvem, ligada 24 horas.
-# Feito para a Oracle Cloud "Always Free" (grátis), mas serve em qualquer VPS com Ubuntu ou Debian.
+# Serve em qualquer máquina na nuvem com Ubuntu ou Debian (Google Cloud grátis, Oracle, VPS paga...).
 #
-# Jeito mais fácil: cole o conteúdo de deploy/cloud-init.sh no campo "cloud-init" ao criar a máquina.
+# Jeito mais fácil: cole deploy/google-cloud.sh (Google Cloud + LiveKit Cloud, grátis) ou
+# deploy/cloud-init.sh (VPS comum) no campo de script de inicialização ao criar a máquina.
 # Ou, já dentro da máquina:   curl -fsSL https://raw.githubusercontent.com/Zyqen/papo/main/deploy/nuvem.sh | sudo bash
 #
 # Variáveis opcionais: PAPO_REPO (endereço do repositório), PAPO_BRANCH, PAPO_DOMAIN (domínio próprio).

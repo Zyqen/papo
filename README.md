@@ -43,51 +43,58 @@ Nessa forma, o PC precisa ficar ligado com a janela aberta enquanto vocês usam 
 - **Tailscale** (grátis e sem mexer no roteador): você e seus amigos instalam o [Tailscale](https://tailscale.com) e entram na mesma rede. No app, use o IP do Tailscale do seu PC, por exemplo `100.101.102.103:8080`.
 - **Abrir portas no roteador**: redirecione para o seu PC as portas **8080 TCP**, **7881 TCP** e **7882 UDP**. Depois use o arquivo **`Iniciar Servidor Papo (amigos pela internet).bat`**. Seus amigos usam o seu IP público (veja em meuip.com.br).
 
-### Opção B: na nuvem, ligado 24 horas, de graça (Oracle Cloud) ⭐
+### Opção B: na nuvem, ligado 24 horas, grátis para sempre ⭐
 
-Assim o seu PC não precisa ficar ligado, e o Papo funciona de qualquer lugar (Wi-Fi ou 4G/5G).
-A Oracle tem um plano **"Always Free"** (grátis para sempre) com uma máquina bem forte, e tem servidores no Brasil.
+Assim o seu PC não precisa ficar ligado, e o Papo funciona de qualquer lugar (Wi-Fi ou 4G/5G). São dois serviços grátis:
 
-**1. Criar a conta**
-1. Entre em [oracle.com/br/cloud/free](https://www.oracle.com/br/cloud/free/) e clique em **Comece gratuitamente**.
-2. Ela pede um cartão só para confirmar que você é uma pessoa de verdade. Usando só os recursos "Always Free", **não cobra nada**.
-3. Em **Região inicial**, escolha **Brazil East (Sao Paulo)** ou **Brazil Southeast (Vinhedo)**. Essa escolha não pode ser mudada depois.
+- **Google Cloud** (máquina *e2-micro*, grátis para sempre): guarda contas, amigos, salas e mensagens.
+- **LiveKit Cloud** (plano *Build*, grátis): leva o áudio, o vídeo e a tela das chamadas.
 
-**2. Criar a máquina**
-1. No painel, abra o menu ☰ → **Computação → Instâncias** → **Criar instância**.
-2. **Nome:** `papo`.
-3. **Imagem e forma** → **Editar**:
-   - **Imagem:** *Canonical Ubuntu* 24.04.
-   - **Forma:** *Ampere* → **VM.Standard.A1.Flex**, com **2 OCPUs** e **12 GB** de memória (tem o selo "Always Free").
-4. **Rede:** deixe criar uma rede nova, com **sub-rede pública** e **endereço IPv4 público** ligado.
-5. **Chaves SSH:** clique em **Salvar chave privada** e guarde o arquivo (só é usado se um dia precisar entrar na máquina).
-6. Clique em **Mostrar opções avançadas** → aba **Gerenciamento** → **Colar script cloud-init** e cole **todo** o conteúdo do arquivo [`deploy/cloud-init.sh`](deploy/cloud-init.sh).
-7. Clique em **Criar**.
+**Limites do grátis (para um grupo de amigos costuma sobrar):**
+- Chamadas: cerca de **5.000 minutos-pessoa por mês** (duas pessoas conversando 1 hora = 120 minutos). Se passar, as chamadas param até o mês virar; ninguém é cobrado no LiveKit.
+- Google Cloud: **1 GB por mês** de dados saindo da máquina (as mensagens são leves; fotos e arquivos contam mais).
 
-Se aparecer **"Out of capacity"** (sem capacidade), tente de novo mais tarde, ou use a forma **VM.Standard.E2.1.Micro**, que também é grátis, mas mais fraca.
+**1. LiveKit Cloud (chamadas)**
+1. Entre em [cloud.livekit.io](https://cloud.livekit.io) e crie a conta (dá para entrar com Google ou GitHub).
+2. Crie um projeto chamado `papo`.
+3. Vá em **Settings → API Keys → Create key** e copie três coisas: a **URL** (`wss://....livekit.cloud`), a **API Key** e a **API Secret**. A Secret só aparece uma vez.
 
-**3. Abrir as portas (obrigatório)**
-1. Na página da instância, clique no nome da **Sub-rede** → **Listas de segurança** → **Default Security List...**
-2. Clique em **Adicionar regras de entrada** e crie duas regras, as duas com **CIDR de origem** `0.0.0.0/0`:
-   - Protocolo **TCP**, porta de destino `80,443,7881`
-   - Protocolo **UDP**, porta de destino `7882`
+**2. Google Cloud (servidor)**
+1. Entre em [console.cloud.google.com](https://console.cloud.google.com) e crie a conta. Escolha o tipo de conta **Individual**. O cartão é só para confirmar a identidade.
+2. No menu ☰, vá em **Compute Engine → Instâncias de VM** e clique em **Ativar** se pedir (leva 1 minuto). Depois clique em **Criar instância**.
+3. Configure **exatamente** assim, porque só essa combinação é grátis:
+   - **Nome:** `papo`
+   - **Região:** `us-east1 (Carolina do Sul)`
+   - **Configuração da máquina:** série **E2**, tipo **e2-micro**
+   - **SO e armazenamento → Alterar:** **Ubuntu 24.04 LTS** (x86/64), tipo de disco **Disco permanente padrão**, **30 GB**. Não use "equilibrado", porque ele é pago.
+   - **Proteção de dados:** **Nenhum backup**. Backups são pagos.
+   - **Rede → Firewall:** marque **Permitir tráfego HTTP** e **Permitir tráfego HTTPS**.
+   - **Avançado → Automação → Script de inicialização:** cole o conteúdo de [`deploy/google-cloud.sh`](deploy/google-cloud.sh) e **troque os três `COLE-AQUI`** pela URL, API Key e API Secret do LiveKit.
+4. Clique em **Criar**.
 
-**4. Pronto**
+**3. Pronto**
 1. Espere uns **10 minutos**: a máquina instala tudo sozinha.
-2. Copie o **Endereço IP público** da página da instância e abra no navegador, por exemplo `http://129.151.10.20`.
-3. A página mostra o endereço para colocar no app, algo como `129-151-10-20.sslip.io`. É esse que você e seus amigos usam no Papo.
+2. Copie o **IP externo** da instância e abra no navegador, por exemplo `http://34.75.10.20`.
+3. A página mostra o endereço para colocar no app, algo como `34-75-10-20.sslip.io`.
 
-O servidor se atualiza sozinho todo dia de madrugada com as melhorias publicadas no repositório.
+O servidor se atualiza sozinho todo dia de madrugada.
 
-**Dica:** a Oracle pode desligar máquinas grátis que ficam muito paradas por 7 dias. Para evitar isso, em **Faturamento → Atualizar conta**, mude para **Pay As You Go**. Continua grátis enquanto você usar só os recursos "Always Free".
+**Para nunca ser cobrado no Google:**
+- Em **Faturamento → Orçamentos e alertas**, crie um orçamento de **R$ 1** com alerta por e-mail.
+- No fim da avaliação gratuita, clique em **Ativar conta completa**, senão o Google desliga a máquina. A e2-micro continua grátis; você só pagaria o que passasse dos limites.
 
-**Outra VPS (paga)?** Funciona em qualquer VPS com Ubuntu, como Hostinger, Contabo, DigitalOcean ou Magalu Cloud (a partir de uns R$ 25/mês). Cole o mesmo `deploy/cloud-init.sh` no campo *user data* / *script de inicialização*, ou rode dentro da máquina:
+### Opção C: outra máquina na nuvem (Oracle com CNPJ, ou VPS paga)
+
+O instalador funciona em qualquer máquina com Ubuntu ou Debian, com o LiveKit rodando na própria máquina:
+
+- **Oracle Cloud "Always Free":** é grátis e forte, mas no Brasil o cadastro tem pedido **CNPJ**. Crie uma instância *Ubuntu 24.04*, forma **VM.Standard.A1.Flex** (2 OCPUs, 12 GB), cole [`deploy/cloud-init.sh`](deploy/cloud-init.sh) em *Opções avançadas → Gerenciamento → Colar script cloud-init* e, na *Lista de segurança* da sub-rede, libere TCP `80,443,7881` e UDP `7882` para `0.0.0.0/0`.
+- **VPS paga** (Hostinger, Contabo, DigitalOcean, Magalu Cloud..., a partir de uns R$ 25/mês): cole o mesmo `deploy/cloud-init.sh` no campo *user data* / *script de inicialização*, ou rode dentro da máquina:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Zyqen/papo/main/deploy/nuvem.sh | sudo bash
 ```
 
-Se o painel da VPS tiver firewall, libere as portas **80/TCP, 443/TCP, 7881/TCP e 7882/UDP**. Com domínio próprio, use `sudo PAPO_DOMAIN=papo.seudominio.com bash nuvem.sh`.
+Libere as portas **80/TCP, 443/TCP, 7881/TCP e 7882/UDP** no painel. Para usar o LiveKit Cloud também numa VPS, defina `LIVEKIT_PUBLIC_URL`, `LIVEKIT_API_KEY` e `LIVEKIT_API_SECRET` antes do comando (como em `deploy/google-cloud.sh`). Nesse caso só as portas 80 e 443 precisam ficar abertas. Com domínio próprio, use `PAPO_DOMAIN=papo.seudominio.com`.
 
 ---
 
