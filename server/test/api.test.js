@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
 import WebSocket from 'ws';
 import { loadConfig } from '../src/config.js';
 import { createApp, makeLogger } from '../src/app.js';
@@ -14,18 +15,77 @@ let app;
 let base;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'papo-test-'));
 
+// Servidor de e-mail de mentira: guarda as mensagens para o teste ler o código.
+// Com PAPO_TEST_URL, o servidor testado precisa de SMTP_HOST=127.0.0.1,
+// SMTP_PORT=PAPO_TEST_SMTP_PORT, SMTP_SECURE=false, SMTP_USER e SMTP_PASS quaisquer.
+const mails = [];
+let smtp;
+function startFakeSmtp(port) {
+  smtp = net.createServer((sock) => {
+    let buf = '';
+    let data = null;
+    const say = (l) => sock.write(`${l}\r\n`);
+    say('220 fake.smtp pronto');
+    sock.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let i;
+      while ((i = buf.indexOf('\r\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        if (data !== null) {
+          if (line === '.') {
+            mails.push(data.join('\r\n'));
+            data = null;
+            say('250 guardado');
+          } else data.push(line);
+          continue;
+        }
+        const verb = line.split(' ')[0].toUpperCase();
+        if (verb === 'EHLO') {
+          say('250-fake.smtp');
+          say('250 AUTH PLAIN');
+        } else if (verb === 'AUTH') say('235 ok');
+        else if (verb === 'MAIL' || verb === 'RCPT') say('250 ok');
+        else if (verb === 'DATA') {
+          data = [];
+          say('354 pode mandar');
+        } else if (verb === 'QUIT') {
+          say('221 tchau');
+          sock.end();
+        } else say('500 ?');
+      }
+    });
+    sock.on('error', () => {});
+  });
+  return new Promise((resolve) => smtp.listen(port, '127.0.0.1', () => resolve(smtp.address().port)));
+}
+
+/** Corpo de um e-mail (base64) em texto. */
+function mailText(raw) {
+  const body = raw.split('\r\n\r\n').slice(1).join('').replace(/\r\n/g, '');
+  return Buffer.from(body, 'base64').toString('utf8');
+}
+
 before(async () => {
   if (external) {
     base = external.replace(/\/$/, '');
+    if (process.env.PAPO_TEST_SMTP_PORT) await startFakeSmtp(Number(process.env.PAPO_TEST_SMTP_PORT));
     return;
   }
-  const cfg = loadConfig({ dataDir: tmp, port: 0, embeddedLivekit: false });
+  const smtpPort = await startFakeSmtp(0);
+  const cfg = loadConfig({
+    dataDir: tmp,
+    port: 0,
+    embeddedLivekit: false,
+    extra: { mail: { host: '127.0.0.1', port: smtpPort, secure: false, user: 'papo@exemplo.com', pass: 'x', from: 'papo@exemplo.com', fromName: 'Papo' } },
+  });
   app = createApp(cfg, { log: makeLogger('silent') });
   const addr = await app.listen();
   base = `http://127.0.0.1:${addr.port}`;
 });
 
 after(async () => {
+  smtp?.close();
   if (external) return;
   await app.close();
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -479,6 +539,7 @@ test('status (ocupado/invisível) e saída de sala', async () => {
   assert.equal(r.status, 400);
   r = await api('PATCH', '/api/me', { token: state.bruno.token, body: { newPassword: 'novasenha', currentPassword: 'senha456' } });
   assert.equal(r.status, 200);
+  state.bruno.token = r.data.token; // a sessão antiga acaba quando a senha muda
   r = await api('POST', '/api/auth/login', { body: { username: 'bruno', password: 'novasenha' } });
   assert.equal(r.status, 200);
 
@@ -501,4 +562,92 @@ test('status (ocupado/invisível) e saída de sala', async () => {
 
   state.wsAna.close();
   state.wsBruno.close();
+});
+
+test('e-mail na conta, entrar pelo e-mail e sessão renovada', async () => {
+  let r = await api('POST', '/api/auth/register', { body: { username: 'duda', password: 'senha111', email: ' Duda@Exemplo.com ' } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(r.data.user.email, 'duda@exemplo.com');
+  state.duda = r.data;
+
+  r = await api('POST', '/api/auth/register', { body: { username: 'eva', password: 'senha222', email: 'DUDA@exemplo.com' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.data.error.code, 'email_taken');
+  r = await api('POST', '/api/auth/register', { body: { username: 'eva', password: 'senha222', email: 'sem-arroba' } });
+  assert.equal(r.status, 400);
+  r = await api('POST', '/api/auth/register', { body: { username: 'eva', password: 'senha222', email: 'eva@x.com\r\nBcc: a@b.c' } });
+  assert.equal(r.status, 400);
+
+  r = await api('POST', '/api/auth/login', { body: { username: 'duda@exemplo.com', password: 'senha111' } });
+  assert.equal(r.status, 200);
+
+  r = await api('PATCH', '/api/me', { token: state.ana.token, body: { email: 'ana@exemplo.com' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.email, 'ana@exemplo.com');
+  r = await api('PATCH', '/api/me', { token: state.bruno.token, body: { email: 'ana@exemplo.com' } });
+  assert.equal(r.status, 409);
+  // Os outros não veem o e-mail.
+  r = await api('GET', `/api/users/${state.ana.user.id}`, { token: state.bruno.token });
+  assert.equal(r.data.email, undefined);
+
+  r = await api('POST', '/api/auth/refresh', { token: state.duda.token });
+  assert.equal(r.status, 200);
+  assert.ok(r.data.token);
+  r = await api('GET', '/api/me', { token: r.data.token });
+  assert.equal(r.data.username, 'duda');
+  r = await api('POST', '/api/auth/refresh');
+  assert.equal(r.status, 401);
+});
+
+test('esqueci a senha: código por e-mail', async (t) => {
+  if (external && !process.env.PAPO_TEST_SMTP_PORT) return t.skip('sem SMTP de teste');
+  let r = await api('GET', '/api/health');
+  assert.equal(r.data.passwordReset, true);
+
+  r = await api('POST', '/api/auth/forgot', { body: { login: 'carla' } });
+  assert.equal(r.status, 400);
+  assert.equal(r.data.error.code, 'no_email');
+  r = await api('POST', '/api/auth/forgot', { body: { login: 'ninguem' } });
+  assert.equal(r.status, 404);
+
+  const before = mails.length;
+  r = await api('POST', '/api/auth/forgot', { body: { login: 'DUDA@exemplo.com' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.email, 'du***@exemplo.com');
+  assert.equal(mails.length, before + 1);
+  const raw = mails.at(-1);
+  assert.match(raw, /^To: <duda@exemplo\.com>$/m);
+  const code = mailText(raw).match(/\b(\d{6})\b/)[1];
+
+  const wrong = code === '000000' ? '111111' : '000000';
+  r = await api('POST', '/api/auth/reset', { body: { login: 'duda', code: wrong, password: 'nova12345' } });
+  assert.equal(r.status, 400);
+  assert.equal(r.data.error.code, 'bad_code');
+
+  r = await api('POST', '/api/auth/reset', { body: { login: 'duda', code, password: 'nova12345' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const fresh = r.data.token;
+  // A sessão antiga acabou; a nova funciona.
+  assert.equal((await api('GET', '/api/me', { token: state.duda.token })).status, 401);
+  assert.equal((await api('GET', '/api/me', { token: fresh })).status, 200);
+  assert.equal((await api('POST', '/api/auth/login', { body: { username: 'duda', password: 'senha111' } })).status, 401);
+  assert.equal((await api('POST', '/api/auth/login', { body: { username: 'duda', password: 'nova12345' } })).status, 200);
+  // O código só vale uma vez.
+  r = await api('POST', '/api/auth/reset', { body: { login: 'duda', code, password: 'outra1234' } });
+  assert.equal(r.data.error.code, 'code_expired');
+
+  // Cinco erros e o código para de valer.
+  await api('POST', '/api/auth/forgot', { body: { login: 'duda' } });
+  const code2 = mailText(mails.at(-1)).match(/\b(\d{6})\b/)[1];
+  const bad2 = code2 === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 5; i++) await api('POST', '/api/auth/reset', { body: { login: 'duda', code: bad2, password: 'outra1234' } });
+  r = await api('POST', '/api/auth/reset', { body: { login: 'duda', code: code2, password: 'outra1234' } });
+  assert.equal(r.data.error.code, 'code_expired');
+
+  // Trocar a senha nas configurações encerra as outras sessões e devolve uma nova.
+  r = await api('PATCH', '/api/me', { token: fresh, body: { currentPassword: 'nova12345', newPassword: 'mais12345' } });
+  assert.equal(r.status, 200);
+  assert.ok(r.data.token);
+  assert.equal((await api('GET', '/api/me', { token: fresh })).status, 401);
+  assert.equal((await api('GET', '/api/me', { token: r.data.token })).status, 200);
 });

@@ -10,7 +10,9 @@ CREATE TABLE IF NOT EXISTS users (
   accent        INTEGER NOT NULL DEFAULT 0,
   about         TEXT NOT NULL DEFAULT '',
   status_pref   TEXT NOT NULL DEFAULT 'online',
-  created_at    INTEGER NOT NULL
+  created_at    INTEGER NOT NULL,
+  email         TEXT,
+  pwd_changed_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS friendships (
@@ -78,4 +80,32 @@ CREATE TABLE IF NOT EXISTS read_states (
   last_read_id TEXT NOT NULL,
   PRIMARY KEY (user_id, channel_id)
 );
+
+-- Códigos de "esqueci a senha" (um por usuário; guarda só o hash do código).
+CREATE TABLE IF NOT EXISTS password_resets (
+  user_id      TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code_hash    TEXT NOT NULL,
+  expires_at   INTEGER NOT NULL,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  sent_count   INTEGER NOT NULL DEFAULT 0,
+  window_start INTEGER NOT NULL
+);
 `;
+
+// Colunas que entraram depois da primeira versão: bancos antigos ganham elas aqui.
+const ADDED_USER_COLUMNS = [
+  ['email', 'TEXT'],
+  ['pwd_changed_at', 'INTEGER NOT NULL DEFAULT 0'],
+];
+
+/**
+ * Atualiza um banco antigo para o formato atual. Rode depois do SCHEMA.
+ * db = { all(sql) -> linhas, exec(sql) }
+ */
+export function migrateSchema(db) {
+  const have = new Set(db.all('PRAGMA table_info(users)').map((c) => c.name));
+  for (const [name, type] of ADDED_USER_COLUMNS) {
+    if (!have.has(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email COLLATE NOCASE) WHERE email IS NOT NULL');
+}

@@ -16,7 +16,7 @@ export function publicUser(row) {
 }
 
 export function selfUser(row) {
-  return { ...publicUser(row), statusPref: row.status_pref, createdAt: row.created_at };
+  return { ...publicUser(row), statusPref: row.status_pref, createdAt: row.created_at, email: row.email ?? null };
 }
 
 export class Model {
@@ -27,6 +27,9 @@ export class Model {
   // ---------- usuários ----------
   userRow(id) {
     return this.db.get('SELECT * FROM users WHERE id = ?', id);
+  }
+  userByEmail(email) {
+    return this.db.get('SELECT * FROM users WHERE email = ? COLLATE NOCASE', email);
   }
   userByUsername(username) {
     return this.db.get('SELECT * FROM users WHERE username = ?', username);

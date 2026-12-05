@@ -10,6 +10,9 @@ import { Router, HttpError, sendJson, readBody, uploadHeaders, parseRange, UPLOA
 import { registerRoutes, parseJsonBody } from './routes.js';
 import { verifyToken } from './token.js';
 import { proxyHttp, proxyUpgrade, startEmbeddedLivekit } from './livekit.js';
+import net from 'node:net';
+import tls from 'node:tls';
+import { mailConfig, smtpSend, lineReader } from './mail.js';
 
 
 export function makeLogger(level = process.env.LOG_LEVEL ?? 'info') {
@@ -70,6 +73,35 @@ function diskFiles(cfg) {
   };
 }
 
+/** Envia um e-mail por SMTP (ex.: Gmail na porta 465). */
+function sendMail(mail, msg) {
+  return new Promise((resolve, reject) => {
+    const socket = mail.secure
+      ? tls.connect({ host: mail.host, port: mail.port, servername: mail.host })
+      : net.connect({ host: mail.host, port: mail.port });
+    socket.setTimeout(20_000, () => socket.destroy(new Error('tempo esgotado falando com o servidor de e-mail')));
+    const queue = [];
+    const waiting = [];
+    let ended = false;
+    socket.on('data', (chunk) => (waiting.length ? waiting.shift()(chunk) : queue.push(chunk)));
+    socket.on('end', () => {
+      ended = true;
+      while (waiting.length) waiting.shift()(null);
+    });
+    socket.on('error', (e) => {
+      ended = true;
+      reject(e);
+      while (waiting.length) waiting.shift()(null);
+    });
+    const conn = {
+      readLine: lineReader(() => (queue.length ? queue.shift() : ended ? null : new Promise((r) => waiting.push(r)))),
+      write: (text) => new Promise((ok, fail) => socket.write(text, (e) => (e ? fail(e) : ok()))),
+      close: () => socket.end(),
+    };
+    smtpSend(conn, mail, msg).then(resolve, reject);
+  });
+}
+
 /** Endereço (protocolo e host) pelo qual o app chegou neste servidor. */
 function originOf(cfg, req) {
   const proto = String(req.headers['x-forwarded-proto'] ?? (req.socket.encrypted ? 'https' : 'http')).split(',')[0].trim();
@@ -82,7 +114,9 @@ export function createApp(cfg, { log = makeLogger() } = {}) {
   const model = new Model(db);
   const hub = new Hub({ model, log });
   const router = new Router();
-  registerRoutes(router, { cfg, db, model, hub, files: diskFiles(cfg) });
+  const mail = cfg.mail ?? mailConfig((name) => process.env[name]);
+  const mailer = mail ? { send: (msg) => sendMail(mail, msg) } : null;
+  registerRoutes(router, { cfg, db, model, hub, files: diskFiles(cfg), mailer });
 
   // WebSocket do tempo real (biblioteca "ws"), com "ping" para derrubar conexões mortas.
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_MESSAGE });

@@ -3,15 +3,21 @@
 // Cada rota recebe ctx = { params, user, query, json(), header(nome), ip, origin }.
 // Os arquivos enviados ficam em "files" = { save(nomeArquivo, ctx) -> bytes, exists(nomeArquivo) }.
 import bcrypt from 'bcryptjs';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { Buffer } from 'node:buffer';
 import { newId, newInviteCode, randomHex, randomInt } from './ids.js';
 import { HttpError, bad, forbidden, notFound, RateLimiter } from './http.js';
 import { publicUser, selfUser } from './model.js';
 import { signToken } from './token.js';
 import { createVoiceToken, publicLivekitUrl } from './voice.js';
+import { EMAIL_RE, maskEmail, resetEmail } from './mail.js';
 
 const USERNAME_RE = /^[a-z0-9_.]{3,32}$/;
 const UPLOAD_URL_RE = /^\/uploads\/[A-Za-z0-9_-]+\.[a-z0-9]{1,8}$/;
 const STATUS_PREFS = ['online', 'idle', 'dnd', 'invisible'];
+const RESET_TTL_MS = 15 * 60 * 1000; // o código do e-mail vale 15 minutos
+const RESET_MAX_ATTEMPTS = 5; // tentativas erradas por código
+const RESET_MAX_PER_HOUR = 5; // códigos enviados por conta, por hora
 
 export const UPLOAD_TYPES = {
   'image/png': 'png',
@@ -39,6 +45,16 @@ function str(v, field, { min = 0, max = 1000, trim = true } = {}) {
   return s;
 }
 
+/** E-mail opcional: "" ou null = sem e-mail. */
+function emailOrNull(v) {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'string') throw bad('E-mail inválido.');
+  const e = v.trim().toLowerCase();
+  if (!e) return null;
+  if (e.length > 254 || !EMAIL_RE.test(e)) throw bad('Esse e-mail não parece certo. Confira e tente de novo.', 'bad_email');
+  return e;
+}
+
 export { signToken, verifyToken } from './token.js';
 
 /** Converte o corpo de uma requisição (texto) em objeto. */
@@ -58,10 +74,21 @@ function extOf(name) {
   return name.slice(i + 1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8);
 }
 
-export function registerRoutes(router, { cfg, db, model, hub, files }) {
+export function registerRoutes(router, { cfg, db, model, hub, files, mailer = null }) {
   const authLimiter = new RateLimiter(30, 60_000);
   const limit = (ctx) => {
     if (!authLimiter.check(ctx.ip || 'x')) throw new HttpError(429, 'Muitas tentativas. Espere um minuto.', 'rate_limited');
+  };
+  const resetLimiter = new RateLimiter(10, 60_000);
+  const emailTaken = (email, exceptId) => {
+    const other = email ? model.userByEmail(email) : null;
+    return other && other.id !== exceptId;
+  };
+  const codeHash = (userId, code) => createHmac('sha256', cfg.jwtSecret).update(`reset:${userId}:${code}`).digest('hex');
+  /** Conta pelo nome de usuário ou pelo e-mail. */
+  const userByLogin = (login) => {
+    const l = login.trim().replace(/^@/, '').toLowerCase();
+    return l.includes('@') ? model.userByEmail(l) : model.userByUsername(l);
   };
   const requireServer = (serverId, userId) => {
     const s = model.serverRow(serverId);
@@ -109,7 +136,14 @@ export function registerRoutes(router, { cfg, db, model, hub, files }) {
   };
 
   // ---------------- público ----------------
-  router.get('/api/health', () => ({ ok: true, name: 'Papo', version: '1.0.0', registration: cfg.allowRegistration, time: Date.now() }), { auth: false });
+  router.get('/api/health', () => ({
+    ok: true,
+    name: 'Papo',
+    version: '1.2.0',
+    registration: cfg.allowRegistration,
+    passwordReset: !!mailer,
+    time: Date.now(),
+  }), { auth: false });
 
   router.post('/api/auth/register', async (ctx) => {
     limit(ctx);
@@ -119,27 +153,93 @@ export function registerRoutes(router, { cfg, db, model, hub, files }) {
     if (!USERNAME_RE.test(username)) throw bad('O usuário deve ter 3 a 32 caracteres: letras minúsculas, números, "_" ou ".".');
     const displayName = str(body.displayName || username, 'nome', { min: 1, max: 32 });
     const password = str(body.password, 'senha', { min: 6, max: 128, trim: false });
+    const email = emailOrNull(body.email);
     if (model.userByUsername(username)) throw new HttpError(409, 'Esse nome de usuário já existe.', 'username_taken');
+    if (emailTaken(email, null)) throw new HttpError(409, 'Esse e-mail já está em outra conta.', 'email_taken');
     const id = newId();
     const hash = await bcrypt.hash(password, 10);
     db.run(
-      'INSERT INTO users (id, username, display_name, password_hash, accent, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      id, username, displayName, hash, randomInt(0, 8), Date.now(),
+      'INSERT INTO users (id, username, display_name, password_hash, accent, created_at, email) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      id, username, displayName, hash, randomInt(0, 8), Date.now(), email,
     );
     const row = model.userRow(id);
-    return { status: 201, body: { token: signToken(cfg, id), user: selfUser(row) } };
+    return { status: 201, body: { token: signToken(cfg, row), user: selfUser(row) } };
   }, { auth: false });
 
   router.post('/api/auth/login', async (ctx) => {
     limit(ctx);
     const body = await ctx.json();
-    const username = str(body.username, 'usuário', { min: 1, max: 64 }).toLowerCase();
+    const login = str(body.username, 'usuário', { min: 1, max: 254 });
     const password = str(body.password, 'senha', { min: 1, max: 128, trim: false });
-    const row = model.userByUsername(username);
+    const row = userByLogin(login);
     if (!row || !(await bcrypt.compare(password, row.password_hash))) {
       throw new HttpError(401, 'Usuário ou senha incorretos.', 'bad_credentials');
     }
-    return { token: signToken(cfg, row.id), user: selfUser(row) };
+    return { token: signToken(cfg, row), user: selfUser(row) };
+  }, { auth: false });
+
+  // Troca a sessão por uma nova (o app chama ao abrir, para nunca precisar entrar de novo).
+  router.post('/api/auth/refresh', ({ user }) => ({ token: signToken(cfg, user), user: selfUser(user) }));
+
+  // "Esqueci a senha": manda um código de 6 números para o e-mail da conta.
+  router.post('/api/auth/forgot', async (ctx) => {
+    limit(ctx);
+    const body = await ctx.json();
+    const login = str(body.login, 'usuário ou e-mail', { min: 1, max: 254 });
+    const user = userByLogin(login);
+    if (!user) throw notFound('Não achamos nenhuma conta com esse usuário ou e-mail.');
+    if (!user.email) {
+      throw new HttpError(400, 'Essa conta não tem e-mail cadastrado, então não dá para mandar o código. Peça ajuda para quem cuida do servidor.', 'no_email');
+    }
+    if (!mailer) throw new HttpError(503, 'O envio de e-mail ainda não foi configurado neste servidor.', 'email_not_configured');
+
+    const now = Date.now();
+    const prev = db.get('SELECT * FROM password_resets WHERE user_id = ?', user.id);
+    const freshWindow = !prev || now - prev.window_start > 60 * 60 * 1000;
+    const sent = freshWindow ? 0 : prev.sent_count;
+    if (sent >= RESET_MAX_PER_HOUR) throw new HttpError(429, 'Você já pediu muitos códigos. Espere um pouco e tente de novo.', 'rate_limited');
+
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    db.run(
+      `INSERT INTO password_resets (user_id, code_hash, expires_at, attempts, sent_count, window_start) VALUES (?, ?, ?, 0, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0,
+         sent_count = excluded.sent_count, window_start = excluded.window_start`,
+      user.id, codeHash(user.id, code), now + RESET_TTL_MS, sent + 1, freshWindow ? now : prev.window_start,
+    );
+    try {
+      await mailer.send({ to: user.email, ...resetEmail(user.display_name, code) });
+    } catch (e) {
+      console.error('Falha ao enviar e-mail:', e?.message ?? e);
+      throw new HttpError(502, 'Não foi possível enviar o e-mail agora. Tente de novo daqui a pouco.', 'email_failed');
+    }
+    return { ok: true, email: maskEmail(user.email) };
+  }, { auth: false });
+
+  // Confere o código do e-mail e troca a senha. Devolve uma sessão nova (já entra no app).
+  router.post('/api/auth/reset', async (ctx) => {
+    limit(ctx);
+    if (!resetLimiter.check(ctx.ip || 'x')) throw new HttpError(429, 'Muitas tentativas. Espere um minuto.', 'rate_limited');
+    const body = await ctx.json();
+    const login = str(body.login, 'usuário ou e-mail', { min: 1, max: 254 });
+    const code = str(body.code, 'código', { min: 1, max: 12 }).replace(/\D/g, '');
+    const password = str(body.password, 'nova senha', { min: 6, max: 128, trim: false });
+    const user = userByLogin(login);
+    const row = user ? db.get('SELECT * FROM password_resets WHERE user_id = ?', user.id) : null;
+    if (!row || row.expires_at < Date.now()) throw bad('Esse código expirou. Peça um novo.', 'code_expired');
+    if (row.attempts >= RESET_MAX_ATTEMPTS) throw bad('Muitas tentativas erradas. Peça um novo código.', 'code_expired');
+    const given = Buffer.from(codeHash(user.id, code));
+    const expected = Buffer.from(row.code_hash);
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      db.run('UPDATE password_resets SET attempts = attempts + 1 WHERE user_id = ?', user.id);
+      throw bad('Código incorreto. Confira o e-mail e tente de novo.', 'bad_code');
+    }
+    const hash = await bcrypt.hash(password, 10);
+    db.tx(() => {
+      db.run('UPDATE users SET password_hash = ?, pwd_changed_at = ? WHERE id = ?', hash, Date.now(), user.id);
+      db.run('DELETE FROM password_resets WHERE user_id = ?', user.id);
+    });
+    const fresh = model.userRow(user.id);
+    return { token: signToken(cfg, fresh), user: selfUser(fresh) };
   }, { auth: false });
 
   // ---------------- conta ----------------
@@ -171,18 +271,27 @@ export function registerRoutes(router, { cfg, db, model, hub, files }) {
       sets.push('status_pref = ?');
       vals.push(body.statusPref);
     }
+    if ('email' in body) {
+      const email = emailOrNull(body.email);
+      if (emailTaken(email, user.id)) throw new HttpError(409, 'Esse e-mail já está em outra conta.', 'email_taken');
+      sets.push('email = ?');
+      vals.push(email);
+    }
+    let passwordChanged = false;
     if ('newPassword' in body) {
       const current = str(body.currentPassword, 'senha atual', { min: 1, max: 128, trim: false });
       if (!(await bcrypt.compare(current, user.password_hash))) throw bad('Senha atual incorreta.', 'bad_password');
-      sets.push('password_hash = ?');
-      vals.push(await bcrypt.hash(str(body.newPassword, 'nova senha', { min: 6, max: 128, trim: false }), 10));
+      sets.push('password_hash = ?', 'pwd_changed_at = ?');
+      vals.push(await bcrypt.hash(str(body.newPassword, 'nova senha', { min: 6, max: 128, trim: false }), 10), Date.now());
+      passwordChanged = true;
     }
     if (sets.length) db.run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, ...vals, user.id);
     const row = model.userRow(user.id);
     pushUser(user.id);
     if ('statusPref' in body) hub.broadcastPresence(user.id);
     hub.send(user.id, 'self.update', selfUser(row));
-    return selfUser(row);
+    // Trocar a senha encerra as outras sessões; este aparelho recebe uma sessão nova.
+    return passwordChanged ? { ...selfUser(row), token: signToken(cfg, row) } : selfUser(row);
   });
 
   router.get('/api/users/:id', ({ params }) => {

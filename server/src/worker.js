@@ -9,13 +9,15 @@
 // As chamadas de voz/vídeo/tela usam o LiveKit Cloud (também grátis). Configure no painel
 // do Cloudflare as variáveis secretas LIVEKIT_URL, LIVEKIT_API_KEY e LIVEKIT_API_SECRET.
 import { DurableObject } from 'cloudflare:workers';
-import { SCHEMA } from './schema.js';
+import { SCHEMA, migrateSchema } from './schema.js';
 import { Model } from './model.js';
 import { Hub } from './realtime.js';
 import { Router, HttpError, uploadHeaders, parseRange, UPLOAD_FILE_RE } from './http.js';
 import { registerRoutes, parseJsonBody } from './routes.js';
 import { verifyToken } from './token.js';
 import { randomHex } from './ids.js';
+import { connect } from 'cloudflare:sockets';
+import { mailConfig, smtpSend, lineReader } from './mail.js';
 
 const FILE_SHARDS = 4;
 const CHUNK = 1024 * 1024; // o SQLite do Cloudflare aceita no máximo 2 MB por linha
@@ -95,6 +97,31 @@ function doDb(storage) {
   };
 }
 
+/** Envia um e-mail por SMTP com os sockets do Cloudflare (ex.: Gmail na porta 465). */
+async function sendMail(mail, msg) {
+  const socket = connect({ hostname: mail.host, port: mail.port }, { secureTransport: mail.secure ? 'on' : 'off', allowHalfOpen: false });
+  const reader = socket.readable.getReader();
+  const writer = socket.writable.getWriter();
+  const encoder = new TextEncoder();
+  const conn = {
+    readLine: lineReader(async () => {
+      const { value, done } = await reader.read();
+      return done ? null : value;
+    }),
+    write: (text) => writer.write(encoder.encode(text)),
+    close: () => socket.close(),
+  };
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('tempo esgotado falando com o servidor de e-mail')), 20_000);
+  });
+  try {
+    await Promise.race([smtpSend(conn, mail, msg), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function readText(request, limit) {
   if (Number(request.headers.get('content-length') ?? 0) > limit) throw new HttpError(413, 'Arquivo ou mensagem grande demais.', 'too_large');
   const text = await request.text();
@@ -107,6 +134,7 @@ export class PapoServer extends DurableObject {
     super(ctx, env);
     const sql = ctx.storage.sql;
     sql.exec(SCHEMA);
+    migrateSchema({ all: (q) => sql.exec(q).toArray(), exec: (q) => sql.exec(q) });
     sql.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     // Segredo das sessões: criado na primeira vez e guardado no banco.
     let secret = env.JWT_SECRET || sql.exec("SELECT value FROM meta WHERE key = 'jwt_secret'").toArray()[0]?.value;
@@ -128,7 +156,9 @@ export class PapoServer extends DurableObject {
     this.model = new Model(this.db);
     this.hub = new Hub({ model: this.model, log });
     this.router = new Router();
-    registerRoutes(this.router, { cfg: this.cfg, db: this.db, model: this.model, hub: this.hub, files: this.#files(env) });
+    const mail = mailConfig((name) => env[name]);
+    const mailer = mail ? { send: (msg) => sendMail(mail, msg) } : null;
+    registerRoutes(this.router, { cfg: this.cfg, db: this.db, model: this.model, hub: this.hub, files: this.#files(env), mailer });
   }
 
   #files(env) {
