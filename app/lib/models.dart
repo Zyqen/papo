@@ -1,12 +1,26 @@
 // Modelos de dados (espelham o JSON do servidor).
 
+/// Marca de "cor personalizada" no campo de cor (o resto é o RGB).
+const customColorFlag = 0x1000000;
+
 class User {
   final String id;
   final String username;
   final String displayName;
   final String? avatarUrl;
+
+  /// Cor do perfil: 0 a 15 (cores prontas) ou [customColorFlag] + RGB (qualquer cor).
   final int accent;
   final String about;
+
+  /// Imagem da capa do perfil (null = capa com as cores do perfil).
+  final String? bannerUrl;
+
+  /// Segunda cor da capa (mesmo formato de [accent]). null = automática.
+  final int? accent2;
+
+  /// Desde quando a pessoa está no Papo (null = não veio do servidor).
+  final DateTime? createdAt;
 
   const User({
     required this.id,
@@ -15,6 +29,9 @@ class User {
     this.avatarUrl,
     this.accent = 0,
     this.about = '',
+    this.bannerUrl,
+    this.accent2,
+    this.createdAt,
   });
 
   factory User.fromJson(Map<String, dynamic> j) => User(
@@ -22,16 +39,41 @@ class User {
         username: (j['username'] ?? '') as String,
         displayName: (j['displayName'] ?? j['username'] ?? '?') as String,
         avatarUrl: j['avatarUrl'] as String?,
-        accent: (j['accent'] ?? 0) as int,
+        accent: (j['accent'] as num?)?.toInt() ?? 0,
         about: (j['about'] ?? '') as String,
+        bannerUrl: j['bannerUrl'] as String?,
+        accent2: (j['accent2'] as num?)?.toInt(),
+        createdAt: j['createdAt'] is num ? DateTime.fromMillisecondsSinceEpoch((j['createdAt'] as num).toInt()) : null,
       );
 
+  /// O servidor às vezes manda o autor de uma mensagem sem a capa e a data:
+  /// junta o que já se sabia ([old]) com o que chegou agora.
+  User mergedWith(User? old) {
+    if (old == null || old.id != id) return this;
+    return User(
+      id: id,
+      username: username,
+      displayName: displayName,
+      avatarUrl: avatarUrl,
+      accent: accent,
+      about: about,
+      bannerUrl: bannerUrl ?? (createdAt == null ? old.bannerUrl : null),
+      accent2: accent2 ?? (createdAt == null ? old.accent2 : null),
+      createdAt: createdAt ?? old.createdAt,
+    );
+  }
+
+  /// Iniciais para a foto sem imagem: "Dani Prado 🌻" -> "DP" (emoji não conta,
+  /// a não ser que o nome seja só emoji).
   String get initials {
-    final parts = displayName.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
-    if (parts.isEmpty) return '?';
     String first(String s) => String.fromCharCode(s.runes.first);
-    if (parts.length == 1) return first(parts.first).toUpperCase();
-    return (first(parts.first) + first(parts.last)).toUpperCase();
+    final all = displayName.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (all.isEmpty) return '?';
+    final letter = RegExp(r'^[\p{L}\p{N}]', unicode: true);
+    final words = all.where(letter.hasMatch).toList();
+    if (words.isEmpty) return first(all.first);
+    if (words.length == 1) return first(words.first).toUpperCase();
+    return (first(words.first) + first(words.last)).toUpperCase();
   }
 }
 
@@ -53,6 +95,9 @@ class SelfUser extends User {
     super.avatarUrl,
     super.accent,
     super.about,
+    super.bannerUrl,
+    super.accent2,
+    super.createdAt,
     this.statusPref = 'online',
     this.email,
     this.emailVerified = false,
@@ -68,6 +113,9 @@ class SelfUser extends User {
       avatarUrl: u.avatarUrl,
       accent: u.accent,
       about: u.about,
+      bannerUrl: u.bannerUrl,
+      accent2: u.accent2,
+      createdAt: u.createdAt,
       statusPref: (j['statusPref'] ?? 'online') as String,
       email: j['email'] as String?,
       emailVerified: j['emailVerified'] == true,

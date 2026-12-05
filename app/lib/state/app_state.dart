@@ -813,6 +813,9 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Perfil
   // ---------------------------------------------------------------------------
+  /// Perfil completo de alguém (com capa e desde quando está no Papo).
+  Future<User> fetchUser(String id) async => User.fromJson((await api!.get('/api/users/$id')) as Map<String, dynamic>);
+
   Future<void> updateProfile(Map<String, dynamic> changes) async {
     final res = await api!.patch('/api/me', changes) as Map<String, dynamic>;
     // Trocar a senha encerra as outras sessões e devolve uma nova para este aparelho.

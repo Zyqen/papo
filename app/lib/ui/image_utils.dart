@@ -7,14 +7,12 @@ import 'package:material_ui/material_ui.dart';
 /// Deixa fotos de perfil e ícones de sala leves (~50–150 KB).
 Future<Uint8List> squareThumbnail(Uint8List bytes, {int size = 256}) async {
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-  final desc = await ui.ImageDescriptor.encoded(buffer);
-  final w = desc.width, h = desc.height;
   // Decodifica já reduzida (o lado menor fica com `size`) para gastar pouca memória.
-  final scale = size / (w < h ? w : h);
-  final codec = await desc.instantiateCodec(
-    targetWidth: scale < 1 ? (w * scale).round() : w,
-    targetHeight: scale < 1 ? (h * scale).round() : h,
-  );
+  // (instantiateImageCodecWithSize funciona também no navegador.)
+  final codec = await ui.instantiateImageCodecWithSize(buffer, getTargetSize: (w, h) {
+    final scale = size / (w < h ? w : h);
+    return scale < 1 ? ui.TargetImageSize(width: (w * scale).round(), height: (h * scale).round()) : ui.TargetImageSize(width: w, height: h);
+  });
   final frame = await codec.getNextFrame();
   final img = frame.image;
   final side = img.width < img.height ? img.width : img.height;
@@ -27,7 +25,5 @@ Future<Uint8List> squareThumbnail(Uint8List bytes, {int size = 256}) async {
   img.dispose();
   result.dispose();
   codec.dispose();
-  desc.dispose();
-  buffer.dispose();
   return data!.buffer.asUint8List();
 }

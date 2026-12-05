@@ -6,7 +6,7 @@ const _envServer = String.fromEnvironment('PAPO_SERVER');
 const defaultServerUrl = _envServer != '' ? _envServer : 'https://papo.yagop2709.workers.dev';
 
 /// Versão deste app (igual à de pubspec.yaml; um teste confere).
-const appVersion = '1.4.0';
+const appVersion = '1.5.0';
 
 /// Repositório do GitHub de onde o app baixa as versões novas (página de Releases).
 /// Vazio = sem atualização automática.

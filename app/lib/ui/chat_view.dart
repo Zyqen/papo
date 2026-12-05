@@ -15,6 +15,7 @@ import '../state/app_state.dart';
 import '../state/call_controller.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'dialogs.dart' show showUserProfile;
 import 'navigation.dart';
 
 /// Tela de conversa (privada ou canal de texto).
@@ -491,7 +492,10 @@ class _MessageTileState extends State<MessageTile> {
                             ),
                           )
                         : null)
-                    : Avatar(user: m.author, size: 38),
+                    : GestureDetector(
+                        onTap: () => showUserProfile(context, m.author),
+                        child: MouseRegion(cursor: SystemMouseCursors.click, child: Avatar(user: m.author, size: 38)),
+                      ),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -505,7 +509,16 @@ class _MessageTileState extends State<MessageTile> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           spacing: 8,
                           children: [
-                            Text(m.author.displayName, style: TextStyle(fontWeight: FontWeight.w700, color: P.accent(m.author.accent).withValues(alpha: 1), fontSize: 15)),
+                            GestureDetector(
+                              onTap: () => showUserProfile(context, m.author),
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: Text(
+                                  m.author.displayName,
+                                  style: TextStyle(fontWeight: FontWeight.w700, color: P.readable(P.accent(m.author.accent)), fontSize: 15),
+                                ),
+                              ),
+                            ),
                             Text(formatTime(m.time), style: const TextStyle(fontSize: 11.5, color: P.textFaint)),
                           ],
                         ),

@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 
 import '../config.dart';
 import '../models.dart';
+import '../services/api.dart';
 import '../services/settings.dart';
 import '../services/updater.dart';
 import '../state/app_state.dart';
@@ -16,7 +17,10 @@ import '../state/call_controller.dart';
 import '../theme.dart';
 import 'common.dart';
 import 'account_switcher.dart';
-import 'image_utils.dart';
+import 'color_picker.dart';
+import 'image_crop.dart';
+import 'profile_card.dart';
+import 'username_input.dart';
 import 'security_settings.dart';
 import 'settings_widgets.dart';
 import 'update_prompt.dart';
@@ -163,143 +167,371 @@ class _ProfileSettingsState extends State<ProfileSettings> {
   late final AppState app = context.read<AppState>();
   late final name = TextEditingController(text: app.me?.displayName);
   late final about = TextEditingController(text: app.me?.about);
+  // Mudanças ainda não salvas (aparecem na prévia na hora).
   late int accent = app.me?.accent ?? 0;
+  late int? accent2 = app.me?.accent2;
+  late String? avatarUrl = app.me?.avatarUrl;
+  late String? bannerUrl = app.me?.bannerUrl;
   bool saving = false;
-  bool uploading = false;
+  bool uploadingAvatar = false;
+  bool uploadingBanner = false;
 
-  bool get dirty => name.text.trim() != app.me?.displayName || about.text.trim() != app.me?.about || accent != app.me?.accent;
+  Map<String, dynamic> get _changes {
+    final me = app.me;
+    if (me == null) return const {};
+    return {
+      if (name.text.trim() != me.displayName) 'displayName': name.text.trim(),
+      if (about.text.trim() != me.about) 'about': about.text.trim(),
+      if (accent != me.accent) 'accent': accent,
+      if (accent2 != me.accent2) 'accent2': accent2,
+      if (avatarUrl != me.avatarUrl) 'avatarUrl': avatarUrl,
+      if (bannerUrl != me.bannerUrl) 'bannerUrl': bannerUrl,
+    };
+  }
+
+  bool get dirty => _changes.isNotEmpty;
+
+  void _undo() {
+    final me = app.me;
+    if (me == null) return;
+    setState(() {
+      name.text = me.displayName;
+      about.text = me.about;
+      accent = me.accent;
+      accent2 = me.accent2;
+      avatarUrl = me.avatarUrl;
+      bannerUrl = me.bannerUrl;
+    });
+  }
 
   Future<void> _save() async {
+    if (name.text.trim().isEmpty) {
+      toast(context, 'Coloque um nome de exibição.', error: true);
+      return;
+    }
     setState(() => saving = true);
-    await runWithToast(context, () => app.updateProfile({'displayName': name.text.trim(), 'about': about.text.trim(), 'accent': accent}), success: 'Perfil salvo!');
+    await runWithToast(context, () => app.updateProfile(_changes), success: 'Perfil salvo!');
     if (mounted) setState(() => saving = false);
   }
 
-  Future<void> _pickAvatar() async {
-    final f = await FilePicker.pickFile(type: FileType.image, dialogTitle: 'Escolha sua foto');
+  /// Escolhe a imagem, abre a tela de enquadrar e envia (só vale depois de salvar).
+  Future<void> _pick(CropShape shape) async {
+    final avatar = shape == CropShape.avatar;
+    final f = await FilePicker.pickFile(type: FileType.image, dialogTitle: avatar ? 'Escolha sua foto' : 'Escolha a capa');
     if (f == null || !mounted) return;
-    setState(() => uploading = true);
-    await runWithToast(context, () async {
-      final bytes = await squareThumbnail(await f.readAsBytes());
-      final att = await app.uploadFile(bytes, 'avatar.png');
-      await app.updateProfile({'avatarUrl': att.url});
-    }, success: 'Foto atualizada!');
-    if (mounted) setState(() => uploading = false);
+    final bytes = await f.readAsBytes();
+    if (!mounted) return;
+    CroppedImage? crop;
+    try {
+      crop = await cropImage(context, bytes, shape: shape);
+    } catch (e) {
+      debugPrint('Papo: não abriu a imagem: $e');
+      if (mounted) toast(context, e is FormatException ? e.message : 'Não deu para abrir essa imagem. Tente outra.', error: true);
+      return;
+    }
+    if (crop == null || !mounted) return;
+    final c = crop;
+    setState(() => avatar ? uploadingAvatar = true : uploadingBanner = true);
+    final att = await runWithToast(context, () => app.uploadFile(c.bytes, c.filename));
+    if (!mounted) return;
+    setState(() {
+      if (avatar) {
+        uploadingAvatar = false;
+        if (att != null) avatarUrl = att.url;
+      } else {
+        uploadingBanner = false;
+        if (att != null) bannerUrl = att.url;
+      }
+    });
+  }
+
+  Future<void> _confirmLeave(bool didPop) async {
+    if (didPop) return;
+    final leave = await confirm(
+      context,
+      title: 'Sair sem salvar?',
+      message: 'Você mudou o seu perfil e ainda não salvou.',
+      ok: 'Sair sem salvar',
+      cancel: 'Continuar editando',
+      danger: true,
+    );
+    if (leave && mounted) {
+      _undo();
+      // espera redesenhar (sem alterações, a tela deixa sair) e sai
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).maybePop();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    about.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final me = context.watch<AppState>().me;
+    final app = context.watch<AppState>();
+    final me = app.me;
     if (me == null) return const SizedBox.shrink();
-    final color = P.accent(accent);
-    return ListView(padding: const EdgeInsets.fromLTRB(20, 24, 20, 40), children: [
-      if (isWide(context)) const Padding(padding: EdgeInsets.only(bottom: 16), child: Text('Minha conta', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
-      // Cartão de perfil
-      Container(
-        margin: const EdgeInsets.only(bottom: 16),
-        decoration: BoxDecoration(color: P.bg1, borderRadius: BorderRadius.circular(14), border: Border.all(color: P.border)),
-        clipBehavior: Clip.antiAlias,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Container(height: 84, decoration: BoxDecoration(gradient: LinearGradient(colors: [color, Color.lerp(color, P.bg0, 0.6)!]))),
-          Transform.translate(
-            offset: const Offset(0, -36),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
-              child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Stack(children: [
-                  Container(
-                    padding: const EdgeInsets.all(5),
-                    decoration: const BoxDecoration(color: P.bg1, shape: BoxShape.circle),
-                    child: Avatar(user: me, size: 84),
-                  ),
-                  if (uploading) const Positioned.fill(child: Center(child: CircularProgressIndicator())),
-                ]),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(me.displayName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-                      Text('@${me.username}', style: const TextStyle(color: P.textMuted)),
-                    ]),
-                  ),
-                ),
-              ]),
-            ),
-          ),
-          Transform.translate(
-            offset: const Offset(0, -24),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
-              child: Wrap(spacing: 8, runSpacing: 8, children: [
-                FilledButton.tonalIcon(onPressed: uploading ? null : _pickAvatar, icon: const Icon(Icons.photo_camera_rounded, size: 18), label: const Text('Trocar foto')),
-                if (me.avatarUrl != null)
-                  TextButton(
-                    onPressed: () => runWithToast(context, () => app.updateProfile({'avatarUrl': null})),
-                    child: const Text('Remover foto', style: TextStyle(color: P.textMuted)),
-                  ),
-              ]),
-            ),
-          ),
-        ]),
-      ),
-      SettingsCard(title: 'Perfil', children: [
-        const SettingsLabel('Nome de exibição'),
-        TextField(controller: name, maxLength: 32, decoration: const InputDecoration(counterText: ''), onChanged: (_) => setState(() {})),
-        const SettingsLabel('Sobre mim'),
-        TextField(controller: about, maxLength: 190, maxLines: 3, minLines: 2, decoration: const InputDecoration(hintText: 'Conte algo sobre você'), onChanged: (_) => setState(() {})),
-        const SettingsLabel('Cor do perfil'),
-        Wrap(spacing: 10, runSpacing: 10, children: [
-          for (var i = 0; i < P.accents.length; i++)
-            GestureDetector(
-              onTap: () => setState(() => accent = i),
-              child: Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: P.accents[i],
-                  shape: BoxShape.circle,
-                  border: Border.all(color: accent == i ? Colors.white : Colors.transparent, width: 3),
-                ),
-                child: accent == i ? const Icon(Icons.check_rounded, size: 18, color: Colors.white) : null,
+    final preview = User(
+      id: me.id,
+      username: me.username,
+      displayName: name.text.trim().isEmpty ? me.username : name.text.trim(),
+      avatarUrl: avatarUrl,
+      accent: accent,
+      about: about.text.trim(),
+      bannerUrl: bannerUrl,
+      accent2: accent2,
+      createdAt: me.createdAt,
+    );
+    final busy = uploadingAvatar || uploadingBanner;
+    return PopScope(
+      canPop: !dirty,
+      onPopInvokedWithResult: (didPop, _) => _confirmLeave(didPop),
+      child: Stack(children: [
+        ListView(padding: const EdgeInsets.fromLTRB(20, 24, 20, 110), children: [
+          if (isWide(context)) const Padding(padding: EdgeInsets.only(bottom: 16), child: Text('Minha conta', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
+          const SettingsLabel('Prévia do seu perfil'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: ProfileCard(
+                user: preview,
+                presence: app.presenceOf(me.id),
+                onEditAvatar: busy ? null : () => _pick(CropShape.avatar),
+                onEditBanner: busy ? null : () => _pick(CropShape.banner),
+                busyAvatar: uploadingAvatar,
+                busyBanner: uploadingBanner,
               ),
             ),
-        ]),
-        const SizedBox(height: 16),
-        Align(
-          alignment: Alignment.centerRight,
-          child: FilledButton(onPressed: dirty && !saving ? _save : null, child: Text(saving ? 'Salvando...' : 'Salvar alterações')),
-        ),
-      ]),
-      SettingsCard(title: 'Status', subtitle: 'Como seus amigos te veem.', children: [
-        for (final s in const ['online', 'idle', 'dnd', 'invisible'])
-          RadioListTile<String>(
-            contentPadding: EdgeInsets.zero,
-            value: s,
-            // ignore: deprecated_member_use
-            groupValue: me.statusPref,
-            // ignore: deprecated_member_use
-            onChanged: (v) => runWithToast(context, () => app.updateProfile({'statusPref': v})),
-            title: Row(children: [
-              Container(width: 12, height: 12, decoration: BoxDecoration(color: P.presence(s), shape: BoxShape.circle)),
-              const SizedBox(width: 10),
-              Text(P.presenceLabel(s)),
+          ),
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            FilledButton.tonalIcon(
+              onPressed: busy ? null : () => _pick(CropShape.avatar),
+              icon: const Icon(Icons.photo_camera_rounded, size: 18),
+              label: Text(avatarUrl == null ? 'Pôr foto' : 'Trocar foto'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: busy ? null : () => _pick(CropShape.banner),
+              icon: const Icon(Icons.panorama_rounded, size: 18),
+              label: Text(bannerUrl == null ? 'Pôr capa' : 'Trocar capa'),
+            ),
+            if (avatarUrl != null)
+              TextButton(onPressed: busy ? null : () => setState(() => avatarUrl = null), child: const Text('Tirar foto', style: TextStyle(color: P.textMuted))),
+            if (bannerUrl != null)
+              TextButton(onPressed: busy ? null : () => setState(() => bannerUrl = null), child: const Text('Tirar capa', style: TextStyle(color: P.textMuted))),
+          ]),
+          const SizedBox(height: 20),
+          SettingsCard(title: 'Perfil', icon: Icons.badge_outlined, children: [
+            const SettingsLabel('Nome de exibição'),
+            TextField(
+              controller: name,
+              maxLength: 32,
+              decoration: const InputDecoration(counterText: '', hintText: 'Como você quer ser chamado'),
+              onChanged: (_) => setState(() {}),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('Pode ser qualquer nome, com acento, espaço e emoji. Não precisa ser único.', style: TextStyle(color: P.textFaint, fontSize: 12.5)),
+            ),
+            const SettingsLabel('Sobre mim'),
+            TextField(
+              controller: about,
+              maxLength: 190,
+              maxLines: 4,
+              minLines: 2,
+              decoration: const InputDecoration(hintText: 'Conte algo sobre você'),
+              onChanged: (_) => setState(() {}),
+            ),
+          ]),
+          SettingsCard(title: 'Cores', icon: Icons.palette_outlined, children: [
+            const SettingsLabel('Cor do perfil'),
+            ColorSwatches(value: accent, customTitle: 'Cor do perfil', onChanged: (v) => setState(() => accent = v)),
+            const SizedBox(height: 6),
+            const SettingsLabel('Segunda cor da capa'),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              ChoiceChip(
+                label: const Text('Automática'),
+                selected: accent2 == null,
+                onSelected: (_) => setState(() => accent2 = null),
+              ),
             ]),
-            subtitle: Text(
-              switch (s) {
-                'idle' => 'Aparece como ausente.',
-                'dnd' => 'Sem sons de notificação.',
-                'invisible' => 'Você aparece offline, mas pode usar tudo normalmente.',
-                _ => 'Disponível para conversar.',
-              },
-              style: const TextStyle(color: P.textFaint, fontSize: 12.5),
+            const SizedBox(height: 10),
+            ColorSwatches(value: accent2, customTitle: 'Segunda cor da capa', onChanged: (v) => setState(() => accent2 = v)),
+            if (bannerUrl != null)
+              const Padding(
+                padding: EdgeInsets.only(top: 10),
+                child: Text('Sua capa tem uma imagem: as cores aparecem na borda e no fundo do cartão.', style: TextStyle(color: P.textFaint, fontSize: 12.5)),
+              ),
+          ]),
+          SettingsCard(
+            title: 'Nome de usuário',
+            icon: Icons.alternate_email_rounded,
+            subtitle: 'É com ele que seus amigos te adicionam. Você também entra no Papo com ele (ou com o e-mail).',
+            children: [
+              Row(children: [
+                Expanded(child: Text('@${me.username}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+                OutlinedButton(onPressed: () => changeUsernameDialog(context), child: const Text('Trocar')),
+              ]),
+            ],
+          ),
+          SettingsCard(title: 'Status', subtitle: 'Como seus amigos te veem.', children: [
+            for (final s in const ['online', 'idle', 'dnd', 'invisible'])
+              RadioListTile<String>(
+                contentPadding: EdgeInsets.zero,
+                value: s,
+                // ignore: deprecated_member_use
+                groupValue: me.statusPref,
+                // ignore: deprecated_member_use
+                onChanged: (v) => runWithToast(context, () => app.updateProfile({'statusPref': v})),
+                title: Row(children: [
+                  Container(width: 12, height: 12, decoration: BoxDecoration(color: P.presence(s), shape: BoxShape.circle)),
+                  const SizedBox(width: 10),
+                  Text(P.presenceLabel(s)),
+                ]),
+                subtitle: Text(
+                  switch (s) {
+                    'idle' => 'Aparece como ausente.',
+                    'dnd' => 'Sem sons de notificação.',
+                    'invisible' => 'Você aparece offline, mas pode usar tudo normalmente.',
+                    _ => 'Disponível para conversar.',
+                  },
+                  style: const TextStyle(color: P.textFaint, fontSize: 12.5),
+                ),
+              ),
+          ]),
+          _SecurityShortcut(me: me),
+          const _LogoutCard(),
+        ]),
+        // Barra "alterações não salvas" (aparece só quando mudou algo)
+        Positioned(
+          left: 12,
+          right: 12,
+          bottom: 12,
+          child: IgnorePointer(
+            ignoring: !dirty,
+            child: AnimatedSlide(
+              offset: dirty ? Offset.zero : const Offset(0, 1.6),
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: AnimatedOpacity(
+                opacity: dirty ? 1 : 0,
+                duration: const Duration(milliseconds: 180),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 680),
+                    child: Material(
+                      color: P.bg0,
+                      elevation: 10,
+                      shadowColor: Colors.black,
+                      borderRadius: BorderRadius.circular(14),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+                        child: Row(children: [
+                          Expanded(
+                            child: Text(
+                              isWide(context) ? 'Você tem alterações não salvas.' : 'Alterações não salvas',
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          TextButton(onPressed: saving ? null : _undo, child: const Text('Desfazer', style: TextStyle(color: P.textMuted))),
+                          const SizedBox(width: 4),
+                          FilledButton(
+                            style: FilledButton.styleFrom(backgroundColor: P.green),
+                            onPressed: saving || busy ? null : _save,
+                            child: Text(saving ? 'Salvando...' : 'Salvar'),
+                          ),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
+        ),
       ]),
-      _SecurityShortcut(me: me),
-      const _LogoutCard(),
-    ]);
+    );
   }
+}
+
+/// Trocar o @ (pede a senha, porque ele também serve para entrar).
+Future<void> changeUsernameDialog(BuildContext context) async {
+  final app = context.read<AppState>();
+  final me = app.me;
+  if (me == null) return;
+  final user = TextEditingController(text: me.username);
+  final pass = TextEditingController();
+  String? error;
+  var busy = false;
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+      Future<void> submit() async {
+        final u = user.text.trim();
+        if (u == me.username) return Navigator.pop(ctx);
+        if (!isValidUsername(u)) {
+          set(() => error = 'Use de 3 a 32 letras minúsculas, números, "_" ou ".".');
+          return;
+        }
+        if (pass.text.isEmpty) {
+          set(() => error = 'Digite a sua senha para confirmar.');
+          return;
+        }
+        set(() {
+          busy = true;
+          error = null;
+        });
+        try {
+          await app.updateProfile({'username': u, 'currentPassword': pass.text});
+          if (ctx.mounted) Navigator.pop(ctx);
+          if (context.mounted) toast(context, 'Pronto! Agora você é @$u.');
+        } on ApiException catch (e) {
+          set(() {
+            busy = false;
+            error = e.code == 'bad_password' ? 'Senha incorreta.' : e.message;
+          });
+        }
+      }
+
+      return AlertDialog(
+        scrollable: true,
+        title: const Text('Trocar nome de usuário'),
+        content: SizedBox(
+          width: 380,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const SettingsLabel('Novo nome de usuário'),
+            TextField(
+              controller: user,
+              autofocus: true,
+              autocorrect: false,
+              inputFormatters: [UsernameFormatter()],
+              decoration: const InputDecoration(prefixText: '@', hintText: 'joao.silva'),
+              onSubmitted: (_) => submit(),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('Letras minúsculas, números, "_" e "." — espaço vira ponto.', style: TextStyle(color: P.textFaint, fontSize: 12.5)),
+            ),
+            const SettingsLabel('Sua senha'),
+            TextField(controller: pass, obscureText: true, onSubmitted: (_) => submit()),
+            if (error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(error!, style: const TextStyle(color: P.red))),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: busy ? null : () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: P.textMuted))),
+          FilledButton(onPressed: busy ? null : submit, child: Text(busy ? 'Trocando...' : 'Trocar')),
+        ],
+      );
+    }),
+  );
+  user.dispose();
+  pass.dispose();
 }
 
 /// Atalho em "Minha conta" para a seção Segurança (mostra o que falta proteger).

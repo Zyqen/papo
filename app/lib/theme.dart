@@ -25,19 +25,56 @@ class P {
     end: Alignment.bottomRight,
   );
 
-  /// Cores dos avatares sem foto.
+  /// Cores prontas do perfil (as 8 primeiras são as de sempre, na mesma ordem).
   static const accents = <Color>[
-    Color(0xFF8B5CF6),
-    Color(0xFF06B6D4),
-    Color(0xFF22C55E),
-    Color(0xFFF59E0B),
-    Color(0xFFEF4444),
-    Color(0xFFEC4899),
-    Color(0xFF3B82F6),
-    Color(0xFF14B8A6),
+    Color(0xFF8B5CF6), // violeta
+    Color(0xFF06B6D4), // ciano
+    Color(0xFF22C55E), // verde
+    Color(0xFFF59E0B), // âmbar
+    Color(0xFFEF4444), // vermelho
+    Color(0xFFEC4899), // rosa
+    Color(0xFF3B82F6), // azul
+    Color(0xFF14B8A6), // turquesa
+    Color(0xFF6366F1), // índigo
+    Color(0xFF84CC16), // lima
+    Color(0xFFF97316), // laranja
+    Color(0xFFF43F5E), // framboesa
+    Color(0xFF0EA5E9), // céu
+    Color(0xFFD946EF), // fúcsia
+    Color(0xFFA16207), // caramelo
+    Color(0xFF64748B), // grafite
   ];
 
-  static Color accent(int i) => accents[i.abs() % accents.length];
+  /// Cor guardada no perfil: 0 a 15 (prontas) ou 0x1000000 + RGB (qualquer cor).
+  static Color accent(int i) {
+    if (i >= 0x1000000) return Color(0xFF000000 | (i & 0xFFFFFF));
+    return accents[i.abs() % accents.length];
+  }
+
+  /// Guarda uma cor qualquer no formato do perfil.
+  static int customAccent(Color c) => 0x1000000 | (c.toARGB32() & 0xFFFFFF);
+
+  /// A segunda cor automática da capa: um tom vizinho, mais escuro.
+  static Color companion(Color c) {
+    final hsl = HSLColor.fromColor(c);
+    return hsl.withHue((hsl.hue + 38) % 360).withLightness((hsl.lightness * 0.72).clamp(0.12, 0.6)).toColor();
+  }
+
+  /// Degradê da capa do perfil.
+  static LinearGradient banner(int accent1, int? accent2) {
+    final a = accent(accent1);
+    final b = accent2 == null ? companion(a) : accent(accent2);
+    return LinearGradient(colors: [a, b], begin: Alignment.topLeft, end: Alignment.bottomRight);
+  }
+
+  /// A cor, clareada se for escura demais para ler no fundo escuro do app.
+  static Color readable(Color c) {
+    final l = c.computeLuminance();
+    return l < 0.09 ? Color.lerp(c, Colors.white, 0.55 - l * 3)! : c;
+  }
+
+  /// Texto legível (branco ou escuro) por cima de uma cor.
+  static Color onColor(Color c) => c.computeLuminance() > 0.55 ? const Color(0xFF111318) : Colors.white;
 
   static Color presence(String status) => switch (status) {
         'online' => green,

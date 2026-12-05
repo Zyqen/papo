@@ -8,6 +8,7 @@ import '../state/app_state.dart';
 import '../theme.dart';
 import 'common.dart';
 import 'security_widgets.dart';
+import 'username_input.dart';
 
 /// Fundo com gradiente suave usado nas telas de entrada.
 class _AuthBackground extends StatelessWidget {
@@ -295,6 +296,8 @@ class _AuthScreenState extends State<AuthScreen> {
               controller: user,
               autocorrect: false,
               autofillHints: const [AutofillHints.username],
+              // No cadastro, "João Silva" já vira "joao.silva" enquanto digita.
+              inputFormatters: registering ? [UsernameFormatter()] : null,
               decoration: const InputDecoration(hintText: 'ex.: joao.silva', prefixIcon: Icon(Icons.alternate_email, color: P.textFaint)),
               textInputAction: TextInputAction.next,
             ),
@@ -302,7 +305,12 @@ class _AuthScreenState extends State<AuthScreen> {
               _authLabel('COMO QUER SER CHAMADO'),
               TextField(
                 controller: name,
-                decoration: const InputDecoration(hintText: 'ex.: João', prefixIcon: Icon(Icons.badge_outlined, color: P.textFaint)),
+                maxLength: 32,
+                decoration: const InputDecoration(
+                  hintText: 'Qualquer nome, até com emoji ✨',
+                  counterText: '',
+                  prefixIcon: Icon(Icons.badge_outlined, color: P.textFaint),
+                ),
                 textInputAction: TextInputAction.next,
               ),
               _authLabel('E-MAIL'),

@@ -11,6 +11,7 @@ import 'chat_view.dart' show startDmCall;
 import 'common.dart';
 import 'image_utils.dart';
 import 'navigation.dart';
+import 'profile_card.dart';
 import 'settings_page.dart';
 
 Future<Uint8List?> _pickIcon() async {
@@ -388,20 +389,62 @@ Future<void> showNewDmDialog(BuildContext context) async {
 // ---------------------------------------------------------------------------
 // Perfil de alguém
 // ---------------------------------------------------------------------------
-Future<void> showUserProfile(BuildContext context, User u) => showDialog(context: context, builder: (_) => _ProfileDialog(userId: u.id, fallback: u));
+/// Mostra o perfil de alguém: janela no PC, folha que sobe de baixo no celular.
+Future<void> showUserProfile(BuildContext context, User u) {
+  if (isWide(context)) {
+    return showDialog(
+      context: context,
+      builder: (_) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        child: SizedBox(width: 380, child: SingleChildScrollView(child: _ProfileView(userId: u.id, fallback: u))),
+      ),
+    );
+  }
+  return showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    elevation: 0,
+    builder: (_) => SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+        child: _ProfileView(userId: u.id, fallback: u),
+      ),
+    ),
+  );
+}
 
-class _ProfileDialog extends StatelessWidget {
+class _ProfileView extends StatefulWidget {
   final String userId;
   final User fallback;
-  const _ProfileDialog({required this.userId, required this.fallback});
+  const _ProfileView({required this.userId, required this.fallback});
+  @override
+  State<_ProfileView> createState() => _ProfileViewState();
+}
+
+class _ProfileViewState extends State<_ProfileView> {
+  /// Perfil completo buscado no servidor (capa, cores, desde quando).
+  User? fresh;
+
+  @override
+  void initState() {
+    super.initState();
+    context.read<AppState>().fetchUser(widget.userId).then((u) {
+      if (mounted) setState(() => fresh = u);
+    }).catchError((_) {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
-    final u = app.userById(userId) ?? fallback;
+    final live = app.userById(widget.userId);
+    // o que está na memória vale mais (atualiza ao vivo); o buscado completa o resto
+    var u = live ?? fresh ?? widget.fallback;
+    final f = fresh;
+    if (f != null) u = u.mergedWith(f);
     final isMe = u.id == app.me?.id;
     final friend = app.friends[u.id];
-    final presence = app.presenceOf(u.id);
-    final color = P.accent(u.accent);
 
     Future<void> dm({bool call = false, bool video = false}) async {
       final ch = await runWithToast(context, () => app.openDm(u.id));
@@ -411,79 +454,41 @@ class _ProfileDialog extends StatelessWidget {
       if (call) await startDmCall(context, ch.id, video: video);
     }
 
-    return Dialog(
-      clipBehavior: Clip.antiAlias,
-      child: SizedBox(
-        width: 360,
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Container(height: 90, decoration: BoxDecoration(gradient: LinearGradient(colors: [color, Color.lerp(color, P.bg0, 0.6)!]))),
-          Transform.translate(
-            offset: const Offset(0, -40),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Container(
-                  padding: const EdgeInsets.all(5),
-                  decoration: const BoxDecoration(color: P.bg2, shape: BoxShape.circle),
-                  child: Avatar(user: u, size: 80, presence: presence, ringColor: P.bg2),
-                ),
-                const SizedBox(height: 8),
-                Text(u.displayName, style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800)),
-                Text('@${u.username}', style: const TextStyle(color: P.textMuted)),
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(color: P.bg1, borderRadius: BorderRadius.circular(10)),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(P.presenceLabel(presence), style: TextStyle(color: P.presence(presence), fontWeight: FontWeight.w700, fontSize: 13)),
-                    if (u.about.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      const Text('SOBRE MIM', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: P.textFaint)),
-                      const SizedBox(height: 4),
-                      Text(u.about),
-                    ],
-                  ]),
-                ),
-                const SizedBox(height: 14),
-                if (isMe)
-                  FilledButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      openSettings(context);
-                    },
-                    icon: const Icon(Icons.edit_rounded, size: 18),
-                    label: const Text('Editar perfil'),
-                  )
-                else if (friend?.status == 'accepted')
-                  Row(children: [
-                    Expanded(child: FilledButton.icon(onPressed: () => dm(), icon: const Icon(Icons.chat_bubble_rounded, size: 18), label: const Text('Mensagem'))),
-                    const SizedBox(width: 8),
-                    IconButton.filledTonal(tooltip: 'Ligar', onPressed: () => dm(call: true), icon: const Icon(Icons.call_rounded)),
-                    const SizedBox(width: 4),
-                    IconButton.filledTonal(tooltip: 'Vídeo', onPressed: () => dm(call: true, video: true), icon: const Icon(Icons.videocam_rounded)),
-                  ])
-                else if (friend?.status == 'incoming')
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(backgroundColor: P.green),
-                    onPressed: () => runWithToast(context, () => app.acceptFriend(u.id), success: 'Agora vocês são amigos!'),
-                    icon: const Icon(Icons.check_rounded),
-                    label: const Text('Aceitar pedido de amizade'),
-                  )
-                else if (friend?.status == 'outgoing')
-                  const OutlinedButton(onPressed: null, child: Text('Pedido de amizade enviado'))
-                else
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(backgroundColor: P.green),
-                    onPressed: () => runWithToast(context, () => app.addFriend(u.username)),
-                    icon: const Icon(Icons.person_add_alt_1_rounded),
-                    label: const Text('Adicionar amigo'),
-                  ),
-              ]),
-            ),
-          ),
-        ]),
-      ),
-    );
+    final Widget action;
+    if (isMe) {
+      action = FilledButton.icon(
+        onPressed: () {
+          Navigator.pop(context);
+          openSettings(context);
+        },
+        icon: const Icon(Icons.edit_rounded, size: 18),
+        label: const Text('Editar perfil'),
+      );
+    } else if (friend?.status == 'accepted') {
+      action = Row(children: [
+        Expanded(child: FilledButton.icon(onPressed: () => dm(), icon: const Icon(Icons.chat_bubble_rounded, size: 18), label: const Text('Mensagem'))),
+        const SizedBox(width: 8),
+        IconButton.filledTonal(tooltip: 'Ligar', onPressed: () => dm(call: true), icon: const Icon(Icons.call_rounded)),
+        const SizedBox(width: 4),
+        IconButton.filledTonal(tooltip: 'Vídeo', onPressed: () => dm(call: true, video: true), icon: const Icon(Icons.videocam_rounded)),
+      ]);
+    } else if (friend?.status == 'incoming') {
+      action = FilledButton.icon(
+        style: FilledButton.styleFrom(backgroundColor: P.green),
+        onPressed: () => runWithToast(context, () => app.acceptFriend(u.id), success: 'Agora vocês são amigos!'),
+        icon: const Icon(Icons.check_rounded),
+        label: const Text('Aceitar pedido de amizade'),
+      );
+    } else if (friend?.status == 'outgoing') {
+      action = const OutlinedButton(onPressed: null, child: Text('Pedido de amizade enviado'));
+    } else {
+      action = FilledButton.icon(
+        style: FilledButton.styleFrom(backgroundColor: P.green),
+        onPressed: () => runWithToast(context, () => app.addFriend(u.username)),
+        icon: const Icon(Icons.person_add_alt_1_rounded),
+        label: const Text('Adicionar amigo'),
+      );
+    }
+    return ProfileCard(user: u, presence: app.presenceOf(u.id), actions: [action]);
   }
 }
