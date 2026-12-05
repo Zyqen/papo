@@ -1,0 +1,12 @@
+{$PAPO_DOMAIN} {
+	encode gzip
+	reverse_proxy 127.0.0.1:8080
+}
+
+# Quem abrir o número IP da máquina no navegador vê qual endereço usar no app.
+http:// {
+	header Content-Type "text/html; charset=utf-8"
+	respond `<!doctype html><meta name="viewport" content="width=device-width"><body style="font-family:sans-serif;background:#16171d;color:#eee;text-align:center;padding:40px">
+<h1>💬 Servidor Papo no ar!</h1><p>No app Papo, use este endereço:</p>
+<p style="font-size:24px;font-weight:bold;color:#a78bfa">{$PAPO_DOMAIN}</p></body>` 200
+}

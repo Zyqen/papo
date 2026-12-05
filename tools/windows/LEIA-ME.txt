@@ -1,0 +1,49 @@
+SERVIDOR DO PAPO (WINDOWS)
+==========================
+
+O servidor guarda as contas, amigos, salas e mensagens, e faz as chamadas
+de voz, vídeo e tela funcionarem. Ele precisa ficar ligado enquanto vocês
+usam o Papo (pode ser no seu PC mesmo).
+
+1) PRIMEIRA VEZ
+   - Clique com o botão direito em
+     "Liberar no Firewall (executar como administrador).bat"
+     e escolha "Executar como administrador". (Só precisa fazer uma vez.)
+   - Se o Windows perguntar se quer permitir o acesso do Node.js ou do
+     livekit-server, marque "Redes privadas" e "Redes públicas" e permita.
+
+2) LIGAR O SERVIDOR
+   - Dê dois cliques em "Iniciar Servidor Papo.bat".
+   - A janela mostra os endereços, por exemplo:
+        Na sua rede (Wi-Fi): http://192.168.0.15:8080
+   - No app Papo, em "Endereço do servidor", digite esse endereço
+     (ex.: 192.168.0.15:8080). Todo mundo usa o mesmo endereço.
+
+3) AMIGOS EM OUTRAS CASAS (pela internet) — escolha UM jeito:
+
+   a) Mais fácil: Tailscale (grátis, sem mexer no roteador)
+      - Você e seus amigos instalam o Tailscale (tailscale.com) e entram
+        na mesma rede (você convida eles pelo painel do Tailscale).
+      - Use o IP do Tailscale do seu PC (100.x.x.x) no app:
+        ex.: 100.101.102.103:8080
+      - Use o "Iniciar Servidor Papo.bat" normal.
+
+   b) Abrindo portas no roteador
+      - No roteador, redirecione para o IP do seu PC as portas:
+          8080 TCP, 7881 TCP e 7882 UDP
+      - Use "Iniciar Servidor Papo (amigos pela internet).bat".
+      - Seus amigos usam o seu IP público (veja em meuip.com.br):
+        ex.: 201.23.45.67:8080
+
+   c) Servidor na nuvem (fica ligado 24h) — veja a pasta "deploy" do
+      projeto no GitHub/zip (instalação automática numa VPS).
+
+DADOS
+   - Tudo fica na pasta "dados" ao lado deste arquivo. Para fazer backup,
+     copie essa pasta com o servidor desligado.
+
+CONFIGURAÇÕES OPCIONAIS
+   - Crie um arquivo "config.bat" nesta pasta com linhas como:
+        set PORT=9000
+        set ALLOW_REGISTRATION=false   (ninguém novo cria conta)
+        set MAX_UPLOAD_MB=100          (tamanho máximo de arquivo)

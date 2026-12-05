@@ -1,0 +1,39 @@
+# Papo na nuvem: servidor Papo + LiveKit (chamadas) + Caddy (HTTPS automático).
+# Use o install.sh, que prepara tudo e sobe os serviços.
+services:
+  papo:
+    build: ../server
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: "8080"
+      HOST: "127.0.0.1"
+      DATA_DIR: /data
+      LIVEKIT_INTERNAL_URL: http://127.0.0.1:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+    volumes:
+      - ./data:/data
+
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    restart: unless-stopped
+    network_mode: host
+    command: --config /etc/livekit.yaml
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PAPO_DOMAIN: ${PAPO_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-data:/data
+      - ./caddy-config:/config

@@ -1,0 +1,23 @@
+{
+  "name": "papo-server",
+  "version": "1.0.0",
+  "description": "Servidor do Papo: contas, amigos, salas, chat em tempo real e chamadas (LiveKit)",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": "src/index.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch src/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "jsonwebtoken": "^9.0.3",
+    "livekit-server-sdk": "^2.20.1",
+    "ws": "^8.23.1"
+  }
+}

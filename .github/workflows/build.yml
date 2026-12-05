@@ -1,0 +1,200 @@
+# Gera o Papo automaticamente no GitHub (grátis em repositórios públicos).
+# - A cada push (main, master ou papo): Windows, Android e servidor. Os arquivos ficam em
+#   Actions → (execução) → Artifacts.
+# - iPhone e Mac usam máquinas Mac, que gastam 10x mais minutos em repositórios privados.
+#   Por isso só são gerados ao criar uma tag (v1.0.0...) ou em Actions → Gerar Papo → Run workflow.
+# - Ao criar uma tag v1.0.0, v1.0.1...: publica tudo numa Release (página de downloads).
+#
+# Opcional (Settings → Secrets and variables → Actions):
+#   Variables: PAPO_SERVER = endereço do seu servidor (já vem preenchido no app)
+#   Secrets:   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+#              (sua chave do Android; sem ela o APK usa uma chave de teste — veja o LEIA-ME)
+name: Gerar Papo
+
+on:
+  push:
+    branches: [main, master, papo]
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  PAPO_SERVER: ${{ vars.PAPO_SERVER }}
+
+jobs:
+  servidor-testes:
+    name: Servidor (testes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: server
+      - run: npm test
+        working-directory: server
+
+  servidor-windows:
+    name: Servidor para Windows
+    needs: servidor-testes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bash tools/build_windows_server.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Papo-Servidor-Windows
+          path: dist/Papo-Servidor-Windows.zip
+
+  android:
+    name: Android (APK)
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Chave de assinatura (opcional)
+        if: env.KEYSTORE_B64 != ''
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > app/android/app/papo.jks
+          {
+            echo "storeFile=papo.jks"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > app/android/key.properties
+      - name: Gerar APKs
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release --dart-define=PAPO_SERVER="$PAPO_SERVER"
+          mkdir -p ../dist
+          cp build/app/outputs/flutter-apk/app-release.apk ../dist/Papo-Android.apk
+          flutter build apk --release --split-per-abi --dart-define=PAPO_SERVER="$PAPO_SERVER"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../dist/Papo-Android-arm64.apk
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk ../dist/Papo-Android-armv7.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Papo-Android
+          path: dist/*.apk
+
+  windows:
+    name: Windows (instalador e portátil)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Compilar
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter build windows --release --dart-define=PAPO_SERVER="$env:PAPO_SERVER"
+          # Bibliotecas do Visual C++ junto do app (para rodar em qualquer Windows 10/11)
+          $rel = "build\windows\x64\runner\Release"
+          foreach ($dll in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            Copy-Item "C:\Windows\System32\$dll" $rel -ErrorAction SilentlyContinue
+          }
+      - name: Empacotar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "app\build\windows\x64\runner\Release\*" -DestinationPath "dist\Papo-Windows-portatil.zip"
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $inno = "${env:ProgramFiles(x86)}\Inno Setup 6"
+            if (-not (Test-Path "$inno\ISCC.exe")) { choco install innosetup -y --no-progress | Out-Null }
+            $env:Path += ";$inno"
+          }
+          $env:PAPO_VERSION = (Select-String -Path app\pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+          iscc tools\windows\papo-installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Papo-Windows
+          path: |
+            dist/Papo-Instalador-Windows.exe
+            dist/Papo-Windows-portatil.zip
+
+  macos:
+    name: macOS
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Compilar
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build macos --release --dart-define=PAPO_SERVER="$PAPO_SERVER"
+          mkdir -p ../dist
+          ditto -c -k --keepParent build/macos/Build/Products/Release/Papo.app ../dist/Papo-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Papo-macOS
+          path: dist/Papo-macOS.zip
+
+  ios:
+    name: iPhone (IPA sem assinatura)
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Compilar
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign --dart-define=PAPO_SERVER="$PAPO_SERVER"
+          mkdir -p Payload ../dist
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr ../dist/Papo-iPhone-sem-assinatura.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Papo-iPhone
+          path: dist/Papo-iPhone-sem-assinatura.ipa
+
+  publicar:
+    name: Publicar Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [servidor-windows, android, windows, macos, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
