@@ -1,4 +1,4 @@
-// Mini-roteador HTTP sem dependências.
+// Mini-roteador HTTP sem dependências (e utilidades usadas no Node e no Cloudflare).
 export class HttpError extends Error {
   constructor(status, message, code = undefined) {
     super(message);
@@ -109,4 +109,50 @@ export class RateLimiter {
     }
     return true;
   }
+}
+
+// ---------------- arquivos enviados ----------------
+/** Nome válido de arquivo enviado ("3f9a...c1.png"). */
+export const UPLOAD_FILE_RE = /^[A-Za-z0-9_-]+\.[a-z0-9]{1,8}$/;
+
+/** Tipos que o navegador/app pode mostrar direto; o resto é baixado como anexo. */
+export const INLINE_TYPES = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+};
+
+/** Cabeçalhos seguros para servir um arquivo enviado por alguém. */
+export function uploadHeaders(file) {
+  const ext = file.slice(file.lastIndexOf('.') + 1);
+  const type = INLINE_TYPES[ext];
+  const headers = {
+    'Content-Type': type ?? 'application/octet-stream',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'Accept-Ranges': 'bytes',
+  };
+  if (!type) headers['Content-Disposition'] = 'attachment';
+  return headers;
+}
+
+/** Lê o cabeçalho Range ("bytes=0-99"). Devolve { start, end } (start > end = inválido) ou null. */
+export function parseRange(header, size) {
+  const range = /^bytes=(\d*)-(\d*)$/.exec(header ?? '');
+  if (!range || (range[1] === '' && range[2] === '')) return null;
+  let start = range[1] === '' ? size - Number(range[2]) : Number(range[1]);
+  let end = range[1] !== '' && range[2] !== '' ? Number(range[2]) : size - 1;
+  if (start < 0) start = 0;
+  if (end >= size) end = size - 1;
+  return { start, end };
 }

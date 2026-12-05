@@ -1,13 +1,13 @@
-// Rotas REST da API do Papo.
+// Rotas REST da API do Papo (as mesmas no Node e no Cloudflare).
+//
+// Cada rota recebe ctx = { params, user, query, json(), header(nome), ip, origin }.
+// Os arquivos enviados ficam em "files" = { save(nomeArquivo, ctx) -> bytes, exists(nomeArquivo) }.
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { newId, newInviteCode } from './db.js';
-import { HttpError, bad, forbidden, notFound, readBody, RateLimiter } from './http.js';
+import { newId, newInviteCode, randomHex, randomInt } from './ids.js';
+import { HttpError, bad, forbidden, notFound, RateLimiter } from './http.js';
 import { publicUser, selfUser } from './model.js';
-import { createVoiceToken, publicLivekitUrl } from './livekit.js';
+import { signToken } from './token.js';
+import { createVoiceToken, publicLivekitUrl } from './voice.js';
 
 const USERNAME_RE = /^[a-z0-9_.]{3,32}$/;
 const UPLOAD_URL_RE = /^\/uploads\/[A-Za-z0-9_-]+\.[a-z0-9]{1,8}$/;
@@ -39,32 +39,29 @@ function str(v, field, { min = 0, max = 1000, trim = true } = {}) {
   return s;
 }
 
-export function signToken(cfg, userId) {
-  return jwt.sign({ sub: userId }, cfg.jwtSecret, { expiresIn: '60d' });
-}
+export { signToken, verifyToken } from './token.js';
 
-export function verifyToken(cfg, model, token) {
+/** Converte o corpo de uma requisição (texto) em objeto. */
+export function parseJsonBody(text) {
+  if (!text) return {};
   try {
-    const payload = jwt.verify(token, cfg.jwtSecret);
-    return model.userRow(payload.sub) ?? null;
+    return JSON.parse(text);
   } catch {
-    return null;
+    throw bad('JSON inválido.');
   }
 }
 
-export function registerRoutes(router, { cfg, db, model, hub }) {
+/** Extensão do arquivo pelo nome ("foto.PNG" -> "png"). */
+function extOf(name) {
+  const i = name.lastIndexOf('.');
+  if (i <= 0) return '';
+  return name.slice(i + 1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8);
+}
+
+export function registerRoutes(router, { cfg, db, model, hub, files }) {
   const authLimiter = new RateLimiter(30, 60_000);
-  const json = async (req) => {
-    const buf = await readBody(req, 256 * 1024);
-    if (!buf.length) return {};
-    try {
-      return JSON.parse(buf.toString('utf8'));
-    } catch {
-      throw bad('JSON inválido.');
-    }
-  };
-  const limit = (req) => {
-    if (!authLimiter.check(req.socket.remoteAddress ?? 'x')) throw new HttpError(429, 'Muitas tentativas. Espere um minuto.', 'rate_limited');
+  const limit = (ctx) => {
+    if (!authLimiter.check(ctx.ip || 'x')) throw new HttpError(429, 'Muitas tentativas. Espere um minuto.', 'rate_limited');
   };
   const requireServer = (serverId, userId) => {
     const s = model.serverRow(serverId);
@@ -92,12 +89,14 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
     const u = model.publicUserById(userId);
     hub.sendMany([...model.audienceOf(userId), userId], 'user.update', u);
   };
-  const checkAttachments = (list) => {
+  const checkAttachments = async (list) => {
     if (list === undefined || list === null) return [];
     if (!Array.isArray(list) || list.length > 10) throw bad('Anexos inválidos.');
-    return list.map((a) => {
+    for (const a of list) {
       if (!a || typeof a.url !== 'string' || !UPLOAD_URL_RE.test(a.url)) throw bad('Anexo inválido.');
-      if (!fs.existsSync(path.join(cfg.uploadsDir, path.basename(a.url)))) throw bad('Anexo não encontrado.');
+      if (!(await files.exists(a.url.slice('/uploads/'.length)))) throw bad('Anexo não encontrado.');
+    }
+    return list.map((a) => {
       return {
         url: a.url,
         name: String(a.name ?? 'arquivo').slice(0, 200),
@@ -110,12 +109,12 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
   };
 
   // ---------------- público ----------------
-  router.get('/api/health', (ctx) => ({ ok: true, name: 'Papo', version: '1.0.0', registration: cfg.allowRegistration, time: Date.now() }), { auth: false });
+  router.get('/api/health', () => ({ ok: true, name: 'Papo', version: '1.0.0', registration: cfg.allowRegistration, time: Date.now() }), { auth: false });
 
-  router.post('/api/auth/register', async ({ req }) => {
-    limit(req);
+  router.post('/api/auth/register', async (ctx) => {
+    limit(ctx);
     if (!cfg.allowRegistration) throw forbidden('Cadastro desativado neste servidor.');
-    const body = await json(req);
+    const body = await ctx.json();
     const username = str(body.username, 'usuário', { min: 3, max: 32 }).toLowerCase();
     if (!USERNAME_RE.test(username)) throw bad('O usuário deve ter 3 a 32 caracteres: letras minúsculas, números, "_" ou ".".');
     const displayName = str(body.displayName || username, 'nome', { min: 1, max: 32 });
@@ -125,15 +124,15 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
     const hash = await bcrypt.hash(password, 10);
     db.run(
       'INSERT INTO users (id, username, display_name, password_hash, accent, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      id, username, displayName, hash, crypto.randomInt(0, 8), Date.now(),
+      id, username, displayName, hash, randomInt(0, 8), Date.now(),
     );
     const row = model.userRow(id);
     return { status: 201, body: { token: signToken(cfg, id), user: selfUser(row) } };
   }, { auth: false });
 
-  router.post('/api/auth/login', async ({ req }) => {
-    limit(req);
-    const body = await json(req);
+  router.post('/api/auth/login', async (ctx) => {
+    limit(ctx);
+    const body = await ctx.json();
     const username = str(body.username, 'usuário', { min: 1, max: 64 }).toLowerCase();
     const password = str(body.password, 'senha', { min: 1, max: 128, trim: false });
     const row = model.userByUsername(username);
@@ -146,8 +145,8 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
   // ---------------- conta ----------------
   router.get('/api/me', ({ user }) => selfUser(user));
 
-  router.patch('/api/me', async ({ req, user }) => {
-    const body = await json(req);
+  router.patch('/api/me', async ({ json, user }) => {
+    const body = await json();
     const sets = [];
     const vals = [];
     if ('displayName' in body) {
@@ -195,8 +194,8 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
   // ---------------- amigos ----------------
   router.get('/api/friends', ({ user }) => model.friendsOf(user.id));
 
-  router.post('/api/friends', async ({ req, user }) => {
-    const body = await json(req);
+  router.post('/api/friends', async ({ json, user }) => {
+    const body = await json();
     const username = str(body.username, 'usuário', { min: 1, max: 64 }).replace(/^@/, '').toLowerCase();
     const other = model.userByUsername(username);
     if (!other) throw notFound('Não achamos ninguém com esse usuário. Confira se digitou certinho.');
@@ -245,8 +244,8 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
   // ---------------- conversas privadas ----------------
   router.get('/api/dms', ({ user }) => model.dmsOf(user.id));
 
-  router.post('/api/dms', async ({ req, user }) => {
-    const body = await json(req);
+  router.post('/api/dms', async ({ json, user }) => {
+    const body = await json();
     const otherId = str(body.userId, 'userId', { min: 1, max: 64 });
     if (otherId === user.id) throw bad('Conversa inválida.');
     if (!model.userRow(otherId)) throw notFound('Usuário não encontrado.');
@@ -264,8 +263,8 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
   // ---------------- salas ----------------
   router.get('/api/servers', ({ user }) => model.serversOf(user.id));
 
-  router.post('/api/servers', async ({ req, user }) => {
-    const body = await json(req);
+  router.post('/api/servers', async ({ json, user }) => {
+    const body = await json();
     const name = str(body.name, 'nome da sala', { min: 1, max: 60 });
     const id = model.createServer(user.id, name);
     if (body.iconUrl && UPLOAD_URL_RE.test(body.iconUrl)) db.run('UPDATE servers SET icon_url = ? WHERE id = ?', body.iconUrl, id);
@@ -279,9 +278,9 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
     return model.serializeServer(server, user.id);
   });
 
-  router.patch('/api/servers/:id', async ({ req, params, user }) => {
+  router.patch('/api/servers/:id', async ({ json, params, user }) => {
     requireOwner(params.id, user.id);
-    const body = await json(req);
+    const body = await json();
     if ('name' in body) db.run('UPDATE servers SET name = ? WHERE id = ?', str(body.name, 'nome da sala', { min: 1, max: 60 }), params.id);
     if ('iconUrl' in body) {
       if (body.iconUrl !== null && !(typeof body.iconUrl === 'string' && UPLOAD_URL_RE.test(body.iconUrl))) throw bad('Ícone inválido.');
@@ -307,8 +306,8 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
     return { inviteCode: model.serverRow(params.id).invite_code };
   });
 
-  router.post('/api/servers/join', async ({ req, user }) => {
-    const body = await json(req);
+  router.post('/api/servers/join', async ({ json, user }) => {
+    const body = await json();
     let code = str(body.inviteCode, 'código de convite', { min: 1, max: 200 });
     code = code.split('/').pop().trim();
     const s = db.get('SELECT * FROM servers WHERE invite_code = ?', code);
@@ -354,9 +353,9 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
   });
 
   // ---------------- canais ----------------
-  router.post('/api/servers/:id/channels', async ({ req, params, user }) => {
+  router.post('/api/servers/:id/channels', async ({ json, params, user }) => {
     requireOwner(params.id, user.id);
-    const body = await json(req);
+    const body = await json();
     const type = body.type === 'voice' ? 'voice' : 'text';
     let name = str(body.name, 'nome do canal', { min: 1, max: 50 });
     if (type === 'text') name = name.toLowerCase().replace(/\s+/g, '-');
@@ -368,11 +367,11 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
     return { status: 201, body: model.serializeChannel(c, user.id) };
   });
 
-  router.patch('/api/channels/:id', async ({ req, params, user }) => {
+  router.patch('/api/channels/:id', async ({ json, params, user }) => {
     const c = model.channelRow(params.id);
     if (!c || c.type === 'dm') throw notFound('Canal não encontrado.');
     requireOwner(c.server_id, user.id);
-    const body = await json(req);
+    const body = await json();
     if ('name' in body) {
       let name = str(body.name, 'nome do canal', { min: 1, max: 50 });
       if (c.type === 'text') name = name.toLowerCase().replace(/\s+/g, '-');
@@ -396,9 +395,9 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
     return { ok: true };
   });
 
-  router.post('/api/channels/:id/read', async ({ req, params, user }) => {
+  router.post('/api/channels/:id/read', async ({ json, params, user }) => {
     const c = requireChannel(params.id, user.id);
-    const body = await json(req);
+    const body = await json();
     const last = body.messageId ? String(body.messageId) : model.lastMessageId(c.id);
     if (last) model.markRead(user.id, c.id, last);
     return { ok: true, lastReadId: model.lastReadId(user.id, c.id) };
@@ -412,16 +411,16 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
     return model.listMessages(c.id, { before: query.get('before'), after: query.get('after'), limit: limitN });
   });
 
-  router.post('/api/channels/:id/messages', async ({ req, params, user }) => {
+  router.post('/api/channels/:id/messages', async ({ json, params, user }) => {
     const c = requireChannel(params.id, user.id);
     if (c.type === 'voice') throw bad('Canais de voz não têm chat.');
     if (c.type === 'dm') {
       const otherId = model.dmMemberIds(c.id).find((id) => id !== user.id);
       if (otherId && !model.areFriends(user.id, otherId)) throw forbidden('Vocês precisam ser amigos para conversar no privado.');
     }
-    const body = await json(req);
+    const body = await json();
     const content = str(body.content, 'mensagem', { max: 4000, trim: false }).replace(/^\s+$/, '');
-    const attachments = checkAttachments(body.attachments);
+    const attachments = await checkAttachments(body.attachments);
     if (!content.trim() && !attachments.length) throw bad('A mensagem está vazia.');
     let replyTo = null;
     if (body.replyTo) {
@@ -434,11 +433,11 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
     return { status: 201, body: msg };
   });
 
-  router.patch('/api/messages/:id', async ({ req, params, user }) => {
+  router.patch('/api/messages/:id', async ({ json, params, user }) => {
     const m = db.get('SELECT * FROM messages WHERE id = ?', params.id);
     if (!m) throw notFound('Mensagem não encontrada.');
     if (m.author_id !== user.id) throw forbidden('Você só pode editar suas mensagens.');
-    const body = await json(req);
+    const body = await json();
     const content = str(body.content, 'mensagem', { min: 1, max: 4000, trim: false });
     db.run('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?', content, Date.now(), m.id);
     const msg = model.messageById(m.id);
@@ -458,24 +457,24 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
   });
 
   // ---------------- uploads ----------------
-  router.post('/api/uploads', async ({ req }) => {
-    const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  router.post('/api/uploads', async (ctx) => {
+    const type = String(ctx.header('content-type') ?? '').split(';')[0].trim().toLowerCase();
     let name = 'arquivo';
     try {
-      name = decodeURIComponent(String(req.headers['x-filename'] ?? 'arquivo')).slice(0, 200);
+      name = decodeURIComponent(String(ctx.header('x-filename') ?? 'arquivo')).slice(0, 200);
     } catch {}
-    const extFromName = (path.extname(name).slice(1) || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8);
-    const ext = UPLOAD_TYPES[type] ?? (extFromName || 'bin');
-    const buf = await readBody(req, cfg.maxUploadBytes);
-    if (!buf.length) throw bad('Arquivo vazio.');
-    const file = `${crypto.randomBytes(16).toString('hex')}.${ext}`;
-    await fs.promises.writeFile(path.join(cfg.uploadsDir, file), buf);
-    return { status: 201, body: { url: `/uploads/${file}`, name, type: type || 'application/octet-stream', size: buf.length } };
+    const ext = UPLOAD_TYPES[type] ?? (extOf(name) || 'bin');
+    const file = `${randomHex(16)}.${ext}`;
+    const size = await files.save(file, ctx);
+    if (!size) throw bad('Arquivo vazio.');
+    return { status: 201, body: { url: `/uploads/${file}`, name, type: type || 'application/octet-stream', size } };
   }, { raw: true });
 
   // ---------------- chamadas (LiveKit) ----------------
-  router.post('/api/voice/token', async ({ req, user }) => {
-    const body = await json(req);
+  router.post('/api/voice/token', async (ctx) => {
+    const { user } = ctx;
+    if (!cfg.livekit.apiKey || !cfg.livekit.apiSecret) throw new HttpError(503, 'As chamadas ainda não foram configuradas neste servidor.', 'voice_not_configured');
+    const body = await ctx.json();
     const c = requireChannel(String(body.channelId ?? ''), user.id);
     if (c.type === 'text') throw bad('Este canal não tem chamada.');
     if (c.type === 'dm') {
@@ -483,6 +482,6 @@ export function registerRoutes(router, { cfg, db, model, hub }) {
       if (otherId && !model.areFriends(user.id, otherId)) throw forbidden('Vocês precisam ser amigos para ligar.');
     }
     const token = await createVoiceToken(cfg, { user, room: c.id });
-    return { url: publicLivekitUrl(cfg, req), token, room: c.id };
+    return { url: publicLivekitUrl(cfg, ctx.origin), token, room: c.id };
   });
 }

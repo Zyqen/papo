@@ -20,3 +20,7 @@ app/android/key.properties
 *.keystore
 app/android/build/
 app/android/.kotlin/
+
+# Cloudflare (wrangler)
+server/.wrangler/
+server/.dev.vars

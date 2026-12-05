@@ -1,0 +1,18 @@
+// Papo no Cloudflare Workers (plano grátis). Veja src/worker.js.
+{
+  "name": "papo",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "PAPO", "class_name": "PapoServer" },
+      { "name": "FILES", "class_name": "PapoFiles" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PapoServer", "PapoFiles"] }],
+  // Opcionais, no painel (Settings → Variables): ALLOW_REGISTRATION=false (ninguém novo cria
+  // conta) e MAX_UPLOAD_MB (padrão 25). keep_vars mantém o que for definido lá a cada publicação.
+  "keep_vars": true,
+  "observability": { "enabled": true }
+}

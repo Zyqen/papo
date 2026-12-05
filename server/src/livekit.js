@@ -1,6 +1,5 @@
-// Integração com o LiveKit (servidor de mídia de código aberto que faz o áudio,
-// o vídeo e o compartilhamento de tela com qualidade alta).
-import { AccessToken } from 'livekit-server-sdk';
+// LiveKit no servidor Node: repasse (proxy) da sinalização e LiveKit embutido.
+// Os tokens de chamada ficam em voice.js.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -9,31 +8,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-
-export async function createVoiceToken(cfg, { user, room }) {
-  const at = new AccessToken(cfg.livekit.apiKey, cfg.livekit.apiSecret, {
-    identity: user.id,
-    name: user.display_name,
-    metadata: JSON.stringify({ avatarUrl: user.avatar_url ?? null, accent: user.accent ?? 0, username: user.username }),
-    ttl: '12h',
-  });
-  at.addGrant({
-    roomJoin: true,
-    room,
-    canPublish: true,
-    canSubscribe: true,
-    canPublishData: true,
-  });
-  return at.toJwt();
-}
-
-/** URL que o app deve usar para conectar no LiveKit. */
-export function publicLivekitUrl(cfg, req) {
-  if (cfg.livekit.publicUrl) return cfg.livekit.publicUrl;
-  const proto = String(req.headers['x-forwarded-proto'] ?? (req.socket.encrypted ? 'https' : 'http')).split(',')[0].trim();
-  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? `localhost:${cfg.port}`).split(',')[0].trim();
-  return `${proto === 'https' ? 'wss' : 'ws'}://${host}`;
-}
 
 // ---------------------------------------------------------------------------
 // Proxy da sinalização (/rtc) para o LiveKit: assim o app só precisa saber o

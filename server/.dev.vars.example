@@ -1,0 +1,4 @@
+# Chaves do LiveKit Cloud (cloud.livekit.io → Settings → Keys), para as chamadas de voz, vídeo e tela.
+LIVEKIT_URL="wss://seu-projeto.livekit.cloud"
+LIVEKIT_API_KEY="APIxxxxxxxxxxxx"
+LIVEKIT_API_SECRET="cole-aqui-o-secret"

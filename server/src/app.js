@@ -2,27 +2,15 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { WebSocketServer } from 'ws';
 import { openDb } from './db.js';
 import { Model } from './model.js';
-import { Hub } from './realtime.js';
-import { Router, HttpError, sendJson } from './http.js';
-import { registerRoutes, verifyToken } from './routes.js';
+import { Hub, MAX_WS_MESSAGE } from './realtime.js';
+import { Router, HttpError, sendJson, readBody, uploadHeaders, parseRange, UPLOAD_FILE_RE } from './http.js';
+import { registerRoutes, parseJsonBody } from './routes.js';
+import { verifyToken } from './token.js';
 import { proxyHttp, proxyUpgrade, startEmbeddedLivekit } from './livekit.js';
 
-const INLINE_TYPES = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  mp4: 'video/mp4',
-  webm: 'video/webm',
-  mov: 'video/quicktime',
-  mp3: 'audio/mpeg',
-  ogg: 'audio/ogg',
-  wav: 'audio/wav',
-  m4a: 'audio/mp4',
-};
 
 export function makeLogger(level = process.env.LOG_LEVEL ?? 'info') {
   const order = { debug: 0, info: 1, warn: 2, error: 3, silent: 9 };
@@ -46,27 +34,15 @@ function setCors(res) {
 function serveUpload(cfg, req, res, pathname) {
   const file = path.basename(decodeURIComponent(pathname));
   const full = path.join(cfg.uploadsDir, file);
-  if (!/^[A-Za-z0-9_-]+\.[a-z0-9]{1,8}$/.test(file) || !fs.existsSync(full)) {
+  if (!UPLOAD_FILE_RE.test(file) || !fs.existsSync(full)) {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     return res.end('Arquivo não encontrado.');
   }
-  const ext = path.extname(file).slice(1);
-  const type = INLINE_TYPES[ext];
   const stat = fs.statSync(full);
-  const headers = {
-    'Content-Type': type ?? 'application/octet-stream',
-    'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'none'; sandbox",
-    'Cache-Control': 'public, max-age=31536000, immutable',
-    'Accept-Ranges': 'bytes',
-  };
-  if (!type) headers['Content-Disposition'] = 'attachment';
-  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+  const headers = uploadHeaders(file);
+  const range = parseRange(req.headers.range, stat.size);
   if (range) {
-    let start = range[1] === '' ? stat.size - Number(range[2]) : Number(range[1]);
-    let end = range[1] !== '' && range[2] !== '' ? Number(range[2]) : stat.size - 1;
-    if (start < 0) start = 0;
-    if (end >= stat.size) end = stat.size - 1;
+    const { start, end } = range;
     if (start > end) {
       res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
       return res.end();
@@ -80,12 +56,63 @@ function serveUpload(cfg, req, res, pathname) {
   fs.createReadStream(full).pipe(res);
 }
 
+/** Arquivos enviados, guardados na pasta DATA_DIR/uploads. */
+function diskFiles(cfg) {
+  return {
+    async save(file, ctx) {
+      const buf = await readBody(ctx.req, cfg.maxUploadBytes);
+      if (buf.length) await fs.promises.writeFile(path.join(cfg.uploadsDir, file), buf);
+      return buf.length;
+    },
+    async exists(file) {
+      return fs.existsSync(path.join(cfg.uploadsDir, path.basename(file)));
+    },
+  };
+}
+
+/** Endereço (protocolo e host) pelo qual o app chegou neste servidor. */
+function originOf(cfg, req) {
+  const proto = String(req.headers['x-forwarded-proto'] ?? (req.socket.encrypted ? 'https' : 'http')).split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? `localhost:${cfg.port}`).split(',')[0].trim();
+  return { proto, host };
+}
+
 export function createApp(cfg, { log = makeLogger() } = {}) {
   const db = openDb(cfg.dbFile);
   const model = new Model(db);
   const hub = new Hub({ model, log });
   const router = new Router();
-  registerRoutes(router, { cfg, db, model, hub });
+  registerRoutes(router, { cfg, db, model, hub, files: diskFiles(cfg) });
+
+  // WebSocket do tempo real (biblioteca "ws"), com "ping" para derrubar conexões mortas.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_MESSAGE });
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      try {
+        ws.ping();
+      } catch {}
+    }
+  }, 25_000);
+  heartbeat.unref?.();
+  const acceptSocket = (ws, user) => {
+    ws.isAlive = true;
+    ws.on('pong', () => (ws.isAlive = true));
+    const conn = {
+      send: (data) => ws.send(data),
+      get open() {
+        return ws.readyState === 1;
+      },
+      close: () => ws.terminate(),
+    };
+    hub.connect(conn, user);
+    ws.on('message', (raw) => hub.message(conn, raw.toString()));
+    ws.on('close', () => hub.disconnect(conn));
+  };
 
   const server = http.createServer(async (req, res) => {
     setCors(res);
@@ -117,7 +144,18 @@ export function createApp(cfg, { log = makeLogger() } = {}) {
         user = token ? verifyToken(cfg, model, token) : null;
         if (!user) throw new HttpError(401, 'Sessão expirada. Entre novamente.', 'unauthorized');
       }
-      const result = await route.handler({ req, res, params, user, query: url.searchParams });
+      const ctx = {
+        req,
+        res,
+        params,
+        user,
+        query: url.searchParams,
+        ip: req.socket.remoteAddress ?? '',
+        origin: originOf(cfg, req),
+        header: (name) => req.headers[name.toLowerCase()],
+        json: async () => parseJsonBody((await readBody(req, 256 * 1024)).toString('utf8')),
+      };
+      const result = await route.handler(ctx);
       if (res.headersSent) return;
       if (result && typeof result === 'object' && 'status' in result && 'body' in result) {
         sendJson(res, result.status, result.body);
@@ -143,7 +181,7 @@ export function createApp(cfg, { log = makeLogger() } = {}) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
         return socket.destroy();
       }
-      return hub.handleUpgrade(req, socket, head, user);
+      return wss.handleUpgrade(req, socket, head, (ws) => acceptSocket(ws, user));
     }
     socket.destroy();
   });
@@ -165,7 +203,10 @@ export function createApp(cfg, { log = makeLogger() } = {}) {
     },
     async close() {
       livekit.stop();
+      clearInterval(heartbeat);
       hub.close();
+      for (const ws of wss.clients) ws.terminate();
+      wss.close();
       await new Promise((r) => server.close(() => r()));
       db.close();
     },

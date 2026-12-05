@@ -1,5 +1,5 @@
 // Acesso a dados e serialização (o que os apps recebem em JSON).
-import { newId, newInviteCode } from './db.js';
+import { newId, newInviteCode } from './ids.js';
 
 export const USER_COLS = 'u.id, u.username, u.display_name, u.avatar_url, u.accent, u.about';
 

@@ -4,15 +4,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
-import jwt from 'jsonwebtoken';
 import { loadConfig } from '../src/config.js';
 import { createApp, makeLogger } from '../src/app.js';
 
+// PAPO_TEST_URL=http://127.0.0.1:8787 roda os mesmos testes num servidor já ligado
+// (ex.: a versão Cloudflare com "wrangler dev"), em vez de abrir um servidor Node aqui.
+const external = process.env.PAPO_TEST_URL;
 let app;
 let base;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'papo-test-'));
 
 before(async () => {
+  if (external) {
+    base = external.replace(/\/$/, '');
+    return;
+  }
   const cfg = loadConfig({ dataDir: tmp, port: 0, embeddedLivekit: false });
   app = createApp(cfg, { log: makeLogger('silent') });
   const addr = await app.listen();
@@ -20,6 +26,7 @@ before(async () => {
 });
 
 after(async () => {
+  if (external) return;
   await app.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -269,6 +276,22 @@ test('uploads e anexos', async () => {
   assert.equal(ranged.status, 206);
   assert.equal(Buffer.from(await ranged.arrayBuffer()).length, 4);
 
+  // arquivo maior (vários pedaços de 1 MB na versão Cloudflare), inteiro e por partes
+  const big = Buffer.alloc(2_500_000);
+  for (let i = 0; i < big.length; i++) big[i] = (i * 7 + (i >> 9)) & 255;
+  r = await api('POST', '/api/uploads', { token: state.ana.token, raw: big, headers: { 'Content-Type': 'video/mp4', 'X-Filename': 'video.mp4' } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(r.data.size, big.length);
+  const bigRes = await fetch(base + r.data.url);
+  assert.equal(bigRes.headers.get('content-length'), String(big.length));
+  assert.ok(Buffer.from(await bigRes.arrayBuffer()).equals(big));
+  const mid = await fetch(base + r.data.url, { headers: { Range: 'bytes=1048570-2097160' } });
+  assert.equal(mid.status, 206);
+  assert.equal(mid.headers.get('content-range'), `bytes 1048570-2097160/${big.length}`);
+  assert.ok(Buffer.from(await mid.arrayBuffer()).equals(big.subarray(1048570, 2097161)));
+  const tail = await fetch(base + r.data.url, { headers: { Range: 'bytes=-10' } });
+  assert.ok(Buffer.from(await tail.arrayBuffer()).equals(big.subarray(big.length - 10)));
+
   // upload html é servido como download, nunca como página
   r = await api('POST', '/api/uploads', { token: state.ana.token, raw: Buffer.from('<script>alert(1)</script>'), headers: { 'Content-Type': 'text/html', 'X-Filename': 'x.html' } });
   const htmlRes = await fetch(base + r.data.url);
@@ -362,8 +385,8 @@ test('voz: token LiveKit, estados de voz e saída ao desconectar', async () => {
   let r = await api('POST', '/api/voice/token', { token: state.bruno.token, body: { channelId: voice.id } });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.room, voice.id);
-  assert.match(r.data.url, /^ws:\/\/127\.0\.0\.1:\d+$/);
-  const claims = jwt.decode(r.data.token);
+  assert.match(r.data.url, external ? /^wss:\/\/.+/ : /^ws:\/\/127\.0\.0\.1:\d+$/);
+  const claims = JSON.parse(Buffer.from(r.data.token.split('.')[1], 'base64url').toString('utf8'));
   assert.equal(claims.sub, state.bruno.user.id);
   assert.equal(claims.video.room, voice.id);
   assert.equal(claims.video.roomJoin, true);

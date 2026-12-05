@@ -1,44 +1,27 @@
 // Tempo real via WebSocket: presença, mensagens, digitação, estados de voz e chamadas.
-import { WebSocketServer } from 'ws';
+// Não depende de uma biblioteca de WebSocket: quem monta o servidor (Node em app.js ou
+// Cloudflare em worker.js) entrega "conexões" com send(texto) e open, e avisa o Hub
+// com connect / message / disconnect.
 
 const RING_TIMEOUT_MS = 45_000;
+/** Tamanho máximo de uma mensagem recebida pelo WebSocket. */
+export const MAX_WS_MESSAGE = 64 * 1024;
 
 export class Hub {
   constructor({ model, log }) {
     this.model = model;
     this.log = log;
-    /** @type {Map<string, Set<import('ws').WebSocket>>} */
+    /** userId -> conexões abertas desse usuário */
     this.sockets = new Map();
     /** userId -> { channelId, serverId, muted, deafened, video, screen, joinedAt } */
     this.voice = new Map();
     /** channelId -> { channelId, fromId, toId, video, at, timer } */
     this.calls = new Map();
-    this.wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
-    this.heartbeat = setInterval(() => this.#sweep(), 25_000);
-    this.heartbeat.unref?.();
   }
 
   close() {
     this.closed = true;
-    clearInterval(this.heartbeat);
     for (const c of this.calls.values()) clearTimeout(c.timer);
-    for (const set of this.sockets.values()) for (const ws of set) ws.terminate();
-    this.wss.close();
-  }
-
-  #sweep() {
-    for (const set of this.sockets.values()) {
-      for (const ws of set) {
-        if (ws.isAlive === false) {
-          ws.terminate();
-          continue;
-        }
-        ws.isAlive = false;
-        try {
-          ws.ping();
-        } catch {}
-      }
-    }
   }
 
   // ---------- envio ----------
@@ -46,7 +29,7 @@ export class Hub {
     const set = this.sockets.get(userId);
     if (!set) return;
     const data = JSON.stringify({ t, d });
-    for (const ws of set) if (ws.readyState === 1) ws.send(data);
+    for (const ws of set) if (ws.open) ws.send(data);
   }
   sendMany(userIds, t, d, exceptUserId) {
     const data = JSON.stringify({ t, d });
@@ -54,7 +37,7 @@ export class Hub {
       if (id === exceptUserId) continue;
       const set = this.sockets.get(id);
       if (!set) continue;
-      for (const ws of set) if (ws.readyState === 1) ws.send(data);
+      for (const ws of set) if (ws.open) ws.send(data);
     }
   }
 
@@ -118,26 +101,22 @@ export class Hub {
   }
 
   // ---------- conexão ----------
-  handleUpgrade(req, socket, head, user) {
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.#onConnection(ws, user));
-  }
-
-  #onConnection(ws, userRow) {
+  /** Nova conexão de um usuário já autenticado. conn = { send(texto), open, close() } */
+  connect(conn, userRow) {
     const userId = userRow.id;
-    ws.isAlive = true;
-    ws.on('pong', () => (ws.isAlive = true));
+    conn.userId = userId;
     let set = this.sockets.get(userId);
     const firstSocket = !set || set.size === 0;
     if (!set) {
       set = new Set();
       this.sockets.set(userId, set);
     }
-    set.add(ws);
+    set.add(conn);
 
     const audience = this.model.audienceOf(userId);
     const presences = {};
     for (const id of audience) presences[id] = this.presenceOf(id);
-    ws.send(
+    conn.send(
       JSON.stringify({
         t: 'ready',
         d: {
@@ -149,35 +128,40 @@ export class Hub {
       }),
     );
     if (firstSocket) this.broadcastPresence(userId);
+  }
 
-    ws.on('message', (raw) => {
-      if (this.closed) return;
-      let msg;
-      try {
-        msg = JSON.parse(raw.toString());
-      } catch {
-        return;
-      }
-      try {
-        this.#onClientEvent(ws, userId, msg?.t, msg?.d ?? {});
-      } catch (e) {
-        this.log.error('erro ao processar evento', msg?.t, e);
-      }
-    });
-    ws.on('close', () => {
-      set.delete(ws);
-      if (this.closed) return;
-      if (set.size === 0) {
-        this.sockets.delete(userId);
-        // Sem nenhuma conexão: sai da voz e fica offline.
-        if (ws.voiceChannelId) this.leaveVoice(userId);
-        this.broadcastPresence(userId);
-      } else if (ws.voiceChannelId && this.voice.get(userId)?.channelId === ws.voiceChannelId) {
-        // A conexão que estava na chamada caiu, mas o usuário tem outra aberta.
-        const stillInVoice = [...set].some((o) => o.voiceChannelId === ws.voiceChannelId);
-        if (!stillInVoice) this.leaveVoice(userId);
-      }
-    });
+  /** Mensagem (texto) recebida de uma conexão. */
+  message(conn, raw) {
+    if (this.closed || !conn.userId) return;
+    if (typeof raw !== 'string' || raw.length > MAX_WS_MESSAGE) return;
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    try {
+      this.#onClientEvent(conn, conn.userId, msg?.t, msg?.d ?? {});
+    } catch (e) {
+      this.log.error('erro ao processar evento', msg?.t, e);
+    }
+  }
+
+  /** A conexão fechou (pode ser chamado mais de uma vez). */
+  disconnect(conn) {
+    const userId = conn.userId;
+    const set = userId && this.sockets.get(userId);
+    if (!set || !set.delete(conn) || this.closed) return;
+    if (set.size === 0) {
+      this.sockets.delete(userId);
+      // Sem nenhuma conexão: sai da voz e fica offline.
+      if (conn.voiceChannelId) this.leaveVoice(userId);
+      this.broadcastPresence(userId);
+    } else if (conn.voiceChannelId && this.voice.get(userId)?.channelId === conn.voiceChannelId) {
+      // A conexão que estava na chamada caiu, mas o usuário tem outra aberta.
+      const stillInVoice = [...set].some((o) => o.voiceChannelId === conn.voiceChannelId);
+      if (!stillInVoice) this.leaveVoice(userId);
+    }
   }
 
   #onClientEvent(ws, userId, t, d) {
