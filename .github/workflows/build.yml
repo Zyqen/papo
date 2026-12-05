@@ -39,6 +39,7 @@ jobs:
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
+          HAS_ANDROID_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         run: |
           version=$(sed -n 's/^version:[[:space:]]*\([0-9.]*\).*/\1/p' app/pubspec.yaml)
           tag="v$version"
@@ -48,6 +49,12 @@ jobs:
             release=true
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
             if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then release=true; fi
+          fi
+          # Sem a assinatura definitiva do Android, só gera os arquivos (sem publicar).
+          # Depois de cadastrar os secrets, é só abrir esta execução e clicar em "Re-run all jobs".
+          if [[ "$release" == true && "$HAS_ANDROID_KEY" != true ]]; then
+            echo "::warning::Versão $version não publicada: falta a assinatura do Android (secret ANDROID_KEYSTORE_BASE64). Cadastre os secrets e use Re-run all jobs."
+            release=false
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
