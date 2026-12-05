@@ -1,7 +1,8 @@
 // Acesso a dados e serialização (o que os apps recebem em JSON).
 import { newId, newInviteCode } from './ids.js';
 
-export const USER_COLS = 'u.id, u.username, u.display_name, u.avatar_url, u.accent, u.about';
+export const USER_COLS =
+  'u.id, u.username, u.display_name, u.avatar_url, u.accent, u.about, u.banner_url, u.accent2, u.created_at AS user_created_at';
 
 export function publicUser(row) {
   if (!row) return null;
@@ -12,6 +13,10 @@ export function publicUser(row) {
     avatarUrl: row.avatar_url ?? null,
     accent: row.accent ?? 0,
     about: row.about ?? '',
+    bannerUrl: row.banner_url ?? null,
+    accent2: row.accent2 ?? null,
+    // Desde quando a pessoa está no Papo (linhas da tabela users têm created_at).
+    createdAt: row.user_created_at ?? row.created_at ?? null,
   };
 }
 

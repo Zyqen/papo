@@ -870,3 +870,64 @@ test('muitas senhas erradas travam a conta por um tempo', async () => {
   assert.equal(r.status, 429);
   assert.equal(r.data.error.code, 'account_locked');
 });
+
+test('perfil: capa, cores (qualquer cor) e trocar o @', async () => {
+  const reg = await api('POST', '/api/auth/register', { body: { username: 'gabi', password: 'pitanga88', email: 'gabi@exemplo.com', displayName: 'Gabi ✨ Souza' } });
+  assert.equal(reg.status, 201, JSON.stringify(reg.data));
+  const token = reg.data.token;
+  assert.equal(reg.data.user.displayName, 'Gabi ✨ Souza'); // o nome pode ter emoji e acento
+  assert.equal(reg.data.user.bannerUrl, null);
+  assert.equal(reg.data.user.accent2, null);
+  assert.ok(reg.data.user.createdAt > 0);
+
+  const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+  const up = await api('POST', '/api/uploads', { token, raw: png, headers: { 'Content-Type': 'image/png', 'X-Filename': 'capa.png' } });
+  assert.equal(up.status, 201);
+
+  // capa + cor pronta + segunda cor personalizada
+  const custom = 0x1000000 + 0x12ab34;
+  let r = await api('PATCH', '/api/me', { token, body: { bannerUrl: up.data.url, accent: 12, accent2: custom } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.bannerUrl, up.data.url);
+  assert.equal(r.data.accent, 12);
+  assert.equal(r.data.accent2, custom);
+  r = await api('GET', `/api/users/${reg.data.user.id}`, { token });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.bannerUrl, up.data.url);
+  assert.equal(r.data.accent2, custom);
+  assert.ok(r.data.createdAt > 0);
+
+  // qualquer cor no lugar da cor pronta; e voltar a segunda cor para automática
+  r = await api('PATCH', '/api/me', { token, body: { accent: 0x1000000 + 0xff00aa, accent2: null, bannerUrl: null } });
+  assert.equal(r.data.accent, 0x1000000 + 0xff00aa);
+  assert.equal(r.data.accent2, null);
+  assert.equal(r.data.bannerUrl, null);
+  for (const bad of [16, -1, 0x2000000, 'azul', 1.5]) {
+    r = await api('PATCH', '/api/me', { token, body: { accent: bad } });
+    assert.equal(r.status, 400, `cor ${bad}`);
+  }
+  r = await api('PATCH', '/api/me', { token, body: { bannerUrl: 'https://exemplo.com/x.png' } });
+  assert.equal(r.status, 400);
+
+  // trocar o @ pede a senha, não pode repetir e não pode ter caracteres estranhos
+  r = await api('PATCH', '/api/me', { token, body: { username: 'gabi.souza' } });
+  assert.equal(r.status, 400);
+  r = await api('PATCH', '/api/me', { token, body: { username: 'gabi.souza', currentPassword: 'errada123' } });
+  assert.equal(r.data.error.code, 'bad_password');
+  r = await api('PATCH', '/api/me', { token, body: { username: state.ana.user.username, currentPassword: 'pitanga88' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.data.error.code, 'username_taken');
+  r = await api('PATCH', '/api/me', { token, body: { username: 'gabi souza!', currentPassword: 'pitanga88' } });
+  assert.equal(r.status, 400);
+  r = await api('PATCH', '/api/me', { token, body: { username: '@Gabi.Souza', currentPassword: 'pitanga88' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.username, 'gabi.souza');
+  // mesmo @ de antes (só mudando maiúsculas) não pede senha
+  r = await api('PATCH', '/api/me', { token, body: { username: 'GABI.SOUZA', about: 'oi' } });
+  assert.equal(r.status, 200);
+  // entra com o @ novo; o antigo fica livre
+  r = await api('POST', '/api/auth/login', { body: { username: 'gabi.souza', password: 'pitanga88' } });
+  assert.equal(r.status, 200);
+  r = await api('POST', '/api/auth/login', { body: { username: 'gabi', password: 'pitanga88' } });
+  assert.equal(r.status, 401);
+});

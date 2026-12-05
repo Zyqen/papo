@@ -130,6 +130,9 @@ const ADDED_USER_COLUMNS = [
   ['login_alerts', 'INTEGER NOT NULL DEFAULT 1'],
   // Sessões antigas (de antes da lista de aparelhos) valem só enquanto for 0.
   ['sessions_epoch', 'INTEGER NOT NULL DEFAULT 0'],
+  // Perfil (1.5): capa (imagem) e a segunda cor da capa (null = automática).
+  ['banner_url', 'TEXT'],
+  ['accent2', 'INTEGER'],
 ];
 
 /**

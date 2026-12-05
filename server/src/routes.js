@@ -18,6 +18,16 @@ import {
 const USERNAME_RE = /^[a-z0-9_.]{3,32}$/;
 const UPLOAD_URL_RE = /^\/uploads\/[A-Za-z0-9_-]+\.[a-z0-9]{1,8}$/;
 const STATUS_PREFS = ['online', 'idle', 'dnd', 'invisible'];
+
+// Cor do perfil: 0 a 15 (cores prontas) ou 0x1000000 + RGB (qualquer cor).
+const CUSTOM_COLOR = 0x1000000;
+function profileColor(v) {
+  const n = Number(v);
+  if (!Number.isInteger(n)) throw bad('Cor inválida.');
+  if (n >= 0 && n <= 15) return n;
+  if (n >= CUSTOM_COLOR && n <= CUSTOM_COLOR + 0xffffff) return n;
+  throw bad('Cor inválida.');
+}
 // Códigos por e-mail: quanto tempo valem, para cada finalidade.
 const CODE_TTL_MS = { reset: 15 * 60 * 1000, verify: 30 * 60 * 1000, login: 10 * 60 * 1000 };
 const CODE_MAX_ATTEMPTS = 5; // tentativas erradas por código
@@ -294,7 +304,7 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
   router.get('/api/health', () => ({
     ok: true,
     name: 'Papo',
-    version: '1.3.0',
+    version: '1.5.0',
     registration: cfg.allowRegistration,
     passwordReset: !!mailer,
     email: !!mailer,
@@ -452,9 +462,18 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
       sets.push('avatar_url = ?');
       vals.push(body.avatarUrl);
     }
+    if ('bannerUrl' in body) {
+      if (body.bannerUrl !== null && !(typeof body.bannerUrl === 'string' && UPLOAD_URL_RE.test(body.bannerUrl))) throw bad('Capa inválida.');
+      sets.push('banner_url = ?');
+      vals.push(body.bannerUrl);
+    }
     if ('accent' in body) {
       sets.push('accent = ?');
-      vals.push(Math.max(0, Math.min(15, Number(body.accent) | 0)));
+      vals.push(profileColor(body.accent) ?? 0);
+    }
+    if ('accent2' in body) {
+      sets.push('accent2 = ?');
+      vals.push(body.accent2 === null ? null : profileColor(body.accent2));
     }
     if ('statusPref' in body) {
       if (!STATUS_PREFS.includes(body.statusPref)) throw bad('Status inválido.');
@@ -484,6 +503,18 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
         if (emailTaken(email, user.id)) throw new HttpError(409, 'Esse e-mail já está em outra conta.', 'email_taken');
         sets.push('email = ?', 'email_verified_at = ?');
         vals.push(email, null);
+      }
+    }
+    if ('username' in body) {
+      const username = str(body.username, 'usuário', { min: 3, max: 32 }).replace(/^@/, '').toLowerCase();
+      if (username !== user.username.toLowerCase()) {
+        if (!USERNAME_RE.test(username)) throw bad('O usuário deve ter 3 a 32 caracteres: letras minúsculas, números, "_" ou ".".', 'bad_username');
+        // Trocar o @ pede a senha (ele também serve para entrar na conta).
+        await confirmPassword();
+        const taken = model.userByUsername(username);
+        if (taken && taken.id !== user.id) throw new HttpError(409, 'Esse nome de usuário já existe.', 'username_taken');
+        sets.push('username = ?');
+        vals.push(username);
       }
     }
     let passwordChanged = false;
