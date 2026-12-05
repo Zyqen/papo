@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import 'config.dart';
+
+import 'services/fullscreen.dart';
 import 'services/settings.dart';
 import 'state/app_state.dart';
 import 'state/call_controller.dart';
@@ -13,6 +16,7 @@ import 'ui/navigation.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Fullscreen.init();
   final settings = AppSettings();
   await settings.load();
   final app = AppState(settings);
@@ -132,7 +136,9 @@ class _OfflineState extends State<_Offline> {
             const Text('Não deu para falar com o servidor', textAlign: TextAlign.center, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
             Text(
-              '${app.bootError}\n\nVerifique sua internet e se o servidor (${app.serverUrl}) está ligado.',
+              defaultServerUrl.isNotEmpty
+                  ? 'Verifique se a internet está funcionando e tente de novo.'
+                  : '${app.bootError}\n\nVerifique sua internet e se o servidor (${app.serverUrl}) está ligado.',
               textAlign: TextAlign.center,
               style: const TextStyle(color: P.textMuted),
             ),
@@ -148,8 +154,10 @@ class _OfflineState extends State<_Offline> {
               icon: const Icon(Icons.refresh_rounded),
               label: Text(busy ? 'Tentando...' : 'Tentar de novo'),
             ),
-            const SizedBox(height: 8),
-            TextButton(onPressed: app.forgetServer, child: const Text('Usar outro servidor')),
+            if (defaultServerUrl.isEmpty) ...[
+              const SizedBox(height: 8),
+              TextButton(onPressed: app.forgetServer, child: const Text('Usar outro servidor')),
+            ],
           ]),
         ),
       ),

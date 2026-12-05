@@ -13,6 +13,7 @@ import '../state/app_state.dart';
 import '../state/call_controller.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'screen_fullscreen.dart';
 import 'settings_page.dart';
 
 /// Tela de um canal de voz / chamada privada.
@@ -410,9 +411,12 @@ class _ParticipantTileState extends State<ParticipantTile> {
     final user = _user(app);
     final track = widget.tile.videoTrack;
     final screen = widget.tile.isScreen;
-    final speaking = p.isSpeaking && !screen;
-    final micOff = !p.isMicrophoneEnabled();
     final local = widget.tile.isLocal;
+    // O mudo vem do Papo (no Android, com o som da tela ligado, o microfone fica aberto
+    // levando só o som da tela, mas a pessoa continua no mudo).
+    final selfMuted = local ? call.muted : (app.voiceStates[p.identity]?.muted ?? false);
+    final micOff = selfMuted || !p.isMicrophoneEnabled();
+    final speaking = p.isSpeaking && !screen && !selfMuted;
 
     Widget content;
     if (track != null) {
@@ -436,12 +440,16 @@ class _ParticipantTileState extends State<ParticipantTile> {
     }
 
     final name = local ? '${user?.displayName ?? 'Você'} (você)' : (user?.displayName ?? p.name);
+    // Tela de outra pessoa: dá para abrir em tela cheia (botão, ou dois toques).
+    final canFullscreen = screen && !local && track != null;
+    final touch = !kIsWeb && lkPlatformIsMobile();
+    final showButtons = !widget.compact && (hover || (touch && canFullscreen));
     return MouseRegion(
       onEnter: (_) => setState(() => hover = true),
       onExit: (_) => setState(() => hover = false),
       child: GestureDetector(
         onTap: () => call.focus(widget.tile.key),
-        onDoubleTap: () => call.focus(widget.tile.key),
+        onDoubleTap: canFullscreen ? () => openScreenFullscreen(context, p.identity) : () => call.focus(widget.tile.key),
         onSecondaryTapUp: (d) => _menu(d.globalPosition),
         onLongPress: () => _menu(Offset.zero),
         child: AnimatedContainer(
@@ -479,18 +487,26 @@ class _ParticipantTileState extends State<ParticipantTile> {
                 if (!local && !screen) ...[const SizedBox(width: 6), _Quality(p.connectionQuality)],
               ]),
             ),
-            if (hover && !widget.compact)
+            if (showButtons)
               Positioned(
                 right: 8,
                 top: 8,
                 child: Row(children: [
-                  if (!local)
+                  if (hover && !local)
                     _TileButton(icon: Icons.volume_up_rounded, tip: 'Volume', onTap: () => _menu(Offset.zero)),
-                  _TileButton(
-                    icon: call.focusedKey == widget.tile.key ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
-                    tip: call.focusedKey == widget.tile.key ? 'Voltar à grade' : 'Destacar',
-                    onTap: () => call.focus(widget.tile.key),
-                  ),
+                  if (hover)
+                    _TileButton(
+                      icon: call.focusedKey == widget.tile.key ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded,
+                      tip: call.focusedKey == widget.tile.key ? 'Voltar à grade' : 'Destacar',
+                      onTap: () => call.focus(widget.tile.key),
+                    ),
+                  if (canFullscreen)
+                    _TileButton(
+                      icon: Icons.fullscreen_rounded,
+                      tip: 'Tela cheia',
+                      big: touch,
+                      onTap: () => openScreenFullscreen(context, p.identity),
+                    ),
                 ]),
               ),
           ]),
@@ -504,7 +520,8 @@ class _TileButton extends StatelessWidget {
   final IconData icon;
   final String tip;
   final VoidCallback onTap;
-  const _TileButton({required this.icon, required this.tip, required this.onTap});
+  final bool big; // maior no celular, para acertar com o dedo
+  const _TileButton({required this.icon, required this.tip, required this.onTap, this.big = false});
   @override
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.only(left: 6),
@@ -513,7 +530,11 @@ class _TileButton extends StatelessWidget {
           child: Material(
             color: Colors.black.withValues(alpha: 0.6),
             borderRadius: BorderRadius.circular(8),
-            child: InkWell(borderRadius: BorderRadius.circular(8), onTap: onTap, child: Padding(padding: const EdgeInsets.all(6), child: Icon(icon, size: 18))),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: onTap,
+              child: Padding(padding: EdgeInsets.all(big ? 9 : 6), child: Icon(icon, size: big ? 24 : 18)),
+            ),
           ),
         ),
       );

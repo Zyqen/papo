@@ -37,6 +37,9 @@ class User {
 
 class SelfUser extends User {
   final String statusPref;
+
+  /// E-mail para recuperar a senha (só o dono vê). null = sem e-mail.
+  final String? email;
   const SelfUser({
     required super.id,
     required super.username,
@@ -45,6 +48,7 @@ class SelfUser extends User {
     super.accent,
     super.about,
     this.statusPref = 'online',
+    this.email,
   });
 
   factory SelfUser.fromJson(Map<String, dynamic> j) {
@@ -57,6 +61,7 @@ class SelfUser extends User {
       accent: u.accent,
       about: u.about,
       statusPref: (j['statusPref'] ?? 'online') as String,
+      email: j['email'] as String?,
     );
   }
 }

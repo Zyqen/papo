@@ -7,14 +7,17 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../config.dart';
 import '../services/settings.dart';
+import '../services/updater.dart';
 import '../state/app_state.dart';
 import '../state/call_controller.dart';
 import '../theme.dart';
+import 'auth_screens.dart';
 import 'common.dart';
 import 'image_utils.dart';
+import 'update_prompt.dart';
 
-const appVersion = '1.1.1';
 
 const _sections = <(IconData, String)>[
   (Icons.person_rounded, 'Minha conta'),
@@ -350,6 +353,20 @@ class _ProfileSettingsState extends State<ProfileSettings> {
       ]),
       _Card(title: 'Segurança', children: [
         Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('E-mail', style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              Text(
+                me.email ?? 'Nenhum. Cadastre para poder recuperar a senha.',
+                style: TextStyle(color: me.email == null ? P.yellow : P.textMuted, fontSize: 12.5),
+              ),
+            ]),
+          ),
+          OutlinedButton(onPressed: () => editEmailDialog(context), child: Text(me.email == null ? 'Cadastrar' : 'Trocar')),
+        ]),
+        const SizedBox(height: 14),
+        Row(children: [
           const Expanded(child: Text('Senha', style: TextStyle(fontWeight: FontWeight.w600))),
           OutlinedButton(onPressed: _changePassword, child: const Text('Trocar senha')),
         ]),
@@ -583,10 +600,15 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
           '60 fps é ótimo para jogos e vídeos; 1440p/4K pedem uma internet boa (8–15 Mbps de upload).',
           style: TextStyle(color: P.textFaint, fontSize: 12.5),
         ),
-        if (kIsWeb)
+        if (kIsWeb || lkPlatformIs(PlatformType.windows) || lkPlatformIs(PlatformType.android))
           _Switch(
             title: 'Transmitir o som junto com a tela',
-            subtitle: 'O navegador pergunta se quer incluir o som da aba ou do sistema.',
+            subtitle: kIsWeb
+                ? 'O navegador pergunta se quer incluir o som da aba ou do sistema.'
+                : lkPlatformIs(PlatformType.android)
+                    ? 'Vai o som do vídeo, música ou jogo, sem as vozes da chamada (não dá eco). Precisa do Android 10 ou mais novo.'
+                    : 'Vai o som do vídeo, música ou jogo, sem as vozes da chamada (não dá eco). '
+                        'Se escolher uma janela, vai só o som daquele programa.',
             value: s.screenAudio,
             onChanged: (v) => s.screenAudio = v,
           )
@@ -594,8 +616,8 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
           const Padding(
             padding: EdgeInsets.only(top: 12, bottom: 4),
             child: Text(
-              'A tela é transmitida sem o som do aparelho. Para mostrar um vídeo ou música com som, '
-              'use o modo "Música / alta fidelidade" do microfone (ou um cabo de áudio virtual no PC).',
+              'Neste aparelho a tela é transmitida sem o som. Para mostrar um vídeo ou música com som, '
+              'use o modo "Música / alta fidelidade" do microfone.',
               style: TextStyle(color: P.textFaint, fontSize: 12.5),
             ),
           ),
@@ -635,7 +657,6 @@ class AppPrefsSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppSettings>();
-    final app = context.watch<AppState>();
     return ListView(padding: const EdgeInsets.fromLTRB(20, 24, 20, 40), children: [
       if (isWide(context)) const Padding(padding: EdgeInsets.only(bottom: 16), child: Text('Aplicativo', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
       _Card(title: 'Sons', children: [
@@ -646,30 +667,90 @@ class AppPrefsSettings extends StatelessWidget {
           onChanged: (v) => s.sounds = v,
         ),
       ]),
-      _Card(title: 'Servidor', children: [
+      _Card(title: 'Sobre o Papo', children: [
         Row(children: [
-          Icon(Icons.circle, size: 10, color: app.realtimeConnected ? P.green : P.red),
-          const SizedBox(width: 8),
-          Expanded(child: Text(app.serverUrl ?? '', style: const TextStyle(fontWeight: FontWeight.w600))),
-          TextButton(
-            onPressed: () async {
-              if (!await confirm(context, title: 'Trocar de servidor?', message: 'Você vai sair da conta deste servidor.', ok: 'Trocar')) return;
-              if (!context.mounted) return;
-              final call = context.read<CallController>();
-              Navigator.of(context).popUntil((r) => r.isFirst);
-              await call.leave(silent: true);
-              app.forgetServer();
-            },
-            child: const Text('Trocar servidor'),
-          ),
+          const Expanded(child: Text('Versão $appVersion', style: TextStyle(color: P.textMuted))),
+          if (Updater.supported) OutlinedButton(onPressed: () => checkForUpdate(context, manual: true), child: const Text('Procurar atualização')),
         ]),
-        Text(app.realtimeConnected ? 'Conectado' : 'Reconectando...', style: const TextStyle(color: P.textFaint, fontSize: 12.5)),
-      ]),
-      const _Card(title: 'Sobre o Papo', children: [
-        Text('Versão $appVersion', style: TextStyle(color: P.textMuted)),
-        SizedBox(height: 4),
-        Text('Chamadas de voz e vídeo, compartilhamento de tela e chat — feito para você e seus amigos.', style: TextStyle(color: P.textFaint, fontSize: 12.5)),
+        const SizedBox(height: 4),
+        const Text('Chamadas de voz e vídeo, compartilhamento de tela e chat — feito para você e seus amigos.', style: TextStyle(color: P.textFaint, fontSize: 12.5)),
       ]),
     ]);
   }
+}
+
+/// Janela para cadastrar ou trocar o e-mail da conta. Devolve true se salvou.
+Future<bool> editEmailDialog(BuildContext context, {bool firstTime = false}) async {
+  final app = context.read<AppState>();
+  final ctrl = TextEditingController(text: app.me?.email ?? '');
+  String? error;
+  var busy = false;
+  final saved = await showDialog<bool>(
+    context: context,
+    barrierDismissible: !firstTime,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) {
+        Future<void> save() async {
+          if (!looksLikeEmail(ctrl.text)) {
+            setState(() => error = 'Digite um e-mail válido.');
+            return;
+          }
+          setState(() {
+            busy = true;
+            error = null;
+          });
+          try {
+            await app.updateProfile({'email': ctrl.text.trim()});
+            if (ctx.mounted) Navigator.pop(ctx, true);
+          } catch (e) {
+            setState(() {
+              busy = false;
+              error = errorText(e);
+            });
+          }
+        }
+
+        return AlertDialog(
+          title: Text(firstTime ? 'Cadastre seu e-mail' : 'Seu e-mail'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text(
+              'Se um dia você esquecer a senha, o Papo manda um código para esse e-mail. Ninguém mais vê ele.',
+              style: TextStyle(color: P.textMuted),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              autocorrect: false,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(hintText: 'ex.: joao@gmail.com', prefixIcon: Icon(Icons.mail_outline_rounded, color: P.textFaint)),
+              onSubmitted: (_) => save(),
+            ),
+            if (error != null) ...[
+              const SizedBox(height: 10),
+              Text(error!, style: const TextStyle(color: P.red, fontSize: 13)),
+            ],
+          ]),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.pop(ctx, false),
+              child: Text(firstTime ? 'Agora não' : 'Cancelar', style: const TextStyle(color: P.textMuted)),
+            ),
+            FilledButton(onPressed: busy ? null : save, child: Text(busy ? 'Salvando...' : 'Salvar')),
+          ],
+        );
+      },
+    ),
+  );
+  if (saved == true && context.mounted) toast(context, 'E-mail salvo!');
+  return saved == true;
+}
+
+/// Pergunta uma vez (por conta) se a pessoa quer cadastrar o e-mail.
+Future<void> maybeAskForEmail(BuildContext context) async {
+  final app = context.read<AppState>();
+  final me = app.me;
+  if (me == null || me.email != null || app.settings.askedEmail(me.id)) return;
+  app.settings.setAskedEmail(me.id);
+  await editEmailDialog(context, firstTime: true);
 }

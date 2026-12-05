@@ -66,3 +66,9 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // O som do compartilhamento de tela (ScreenAudio.kt) usa as classes do WebRTC que o
+    // flutter_webrtc já traz para o app: só para compilar, na mesma versão do plugin.
+    compileOnly("io.github.webrtc-sdk:android:150.7871.04")
+}

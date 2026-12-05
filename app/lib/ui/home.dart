@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -14,6 +16,7 @@ import 'friends_page.dart';
 import 'members_panel.dart';
 import 'navigation.dart';
 import 'settings_page.dart';
+import 'update_prompt.dart';
 
 /// Tela principal depois de entrar na conta.
 class HomeShell extends StatefulWidget {
@@ -24,6 +27,29 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   bool showMembers = true;
+
+  @override
+  void initState() {
+    super.initState();
+    // Quem ainda não tem e-mail na conta recebe um convite (uma vez) para cadastrar.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await maybeAskForEmail(context);
+      if (mounted) await checkForUpdate(context);
+    });
+    // Quem deixa o Papo aberto o dia todo também fica sabendo das versões novas.
+    _updateTimer = Timer.periodic(const Duration(hours: 6), (_) {
+      if (mounted) checkForUpdate(context);
+    });
+  }
+
+  Timer? _updateTimer;
+
+  @override
+  void dispose() {
+    _updateTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

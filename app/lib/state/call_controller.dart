@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:livekit_client/livekit_client.dart';
 // ignore: implementation_imports
@@ -124,13 +125,28 @@ class CallController extends ChangeNotifier {
         params: cameraParams,
       );
 
-  // O som do sistema junto com a tela só existe no navegador (o WebRTC nativo não captura).
-  bool get _screenAudio => kIsWeb && settings.screenAudio;
+  // Som do vídeo/música/jogo junto com a tela, SEM as vozes da chamada (para não dar eco):
+  // - navegador: o próprio navegador pergunta se inclui o som;
+  // - Windows: pega o som do PC inteiro menos o Papo (ou só o do app da janela escolhida);
+  // - Android 10+: pega o som dos outros apps e mistura no microfone (ScreenAudio.kt).
+  bool get _webScreenAudio => kIsWeb && settings.screenAudio;
+  bool get _windowsScreenAudio => !kIsWeb && settings.screenAudio && lkPlatformIs(PlatformType.windows);
+  bool get _wantsAndroidScreenAudio => !kIsWeb && settings.screenAudio && lkPlatformIs(PlatformType.android);
+  static const _screenAudioChannel = MethodChannel('papo/screen_audio');
+
+  /// Android: o som da tela está indo junto com o microfone.
+  bool _androidScreenAudio = false;
+
+  static const _screenAudioPublishOptions = AudioPublishOptions(
+    name: 'screen_audio',
+    encoding: AudioEncoding.presetMusicHighQuality,
+    dtx: false, // não corta os trechos baixinhos da música
+  );
 
   ScreenShareCaptureOptions screenCaptureOptions({String? sourceId}) => ScreenShareCaptureOptions(
         sourceId: sourceId,
         useiOSBroadcastExtension: true,
-        captureScreenAudio: _screenAudio,
+        captureScreenAudio: _webScreenAudio,
         maxFrameRate: screenPreset.params.encoding!.maxFramerate.toDouble(),
         params: screenPreset.params,
       );
@@ -254,6 +270,7 @@ class CallController extends ChangeNotifier {
     if (channelId != null) app.send('voice.leave', {});
     channelId = null;
     room = null;
+    await _stopAndroidScreenAudio();
     status = CallStatus.idle;
     camera = false;
     screen = false;
@@ -307,13 +324,10 @@ class CallController extends ChangeNotifier {
     settings.selfMuted = muted;
     muted ? app.sounds.mute() : app.sounds.unmute();
     notifyListeners();
-    final lp = room?.localParticipant;
-    if (lp != null) {
-      try {
-        await lp.setMicrophoneEnabled(!muted, audioCaptureOptions: audioCaptureOptions());
-      } catch (e) {
-        notice = 'Não foi possível usar o microfone.';
-      }
+    try {
+      await _setVoice(!muted);
+    } catch (e) {
+      notice = 'Não foi possível usar o microfone.';
     }
     _pushState();
     notifyListeners();
@@ -325,11 +339,13 @@ class CallController extends ChangeNotifier {
     // Como no padrão dos apps de voz: ensurdecer também muta.
     if (deafened && !muted) {
       muted = true;
-      await room?.localParticipant?.setMicrophoneEnabled(false);
+      try {
+        await _setVoice(false);
+      } catch (_) {}
     } else if (!deafened && muted && !settings.selfMuted) {
       muted = false;
       try {
-        await room?.localParticipant?.setMicrophoneEnabled(true, audioCaptureOptions: audioCaptureOptions());
+        await _setVoice(true);
       } catch (_) {}
     }
     deafened ? app.sounds.mute() : app.sounds.unmute();
@@ -343,9 +359,77 @@ class CallController extends ChangeNotifier {
     if (r == null) return;
     for (final p in r.remoteParticipants.values) {
       for (final pub in p.audioTrackPublications) {
-        deafened ? pub.disable() : pub.enable();
+        _shouldPlay(p, pub) ? pub.enable() : pub.disable();
       }
     }
+  }
+
+  /// Pessoas de quem você silenciou o som da tela compartilhada.
+  final Set<String> _mutedScreenSound = {};
+
+  bool _shouldPlay(RemoteParticipant p, RemoteTrackPublication pub) =>
+      !deafened && !(pub.source == TrackSource.screenShareAudio && _mutedScreenSound.contains(p.identity));
+
+  /// Essa pessoa está mandando o som da tela separado (do PC com Windows)?
+  bool hasScreenSound(String userId) =>
+      room?.remoteParticipants[userId]?.audioTrackPublications.any((p) => p.source == TrackSource.screenShareAudio) ?? false;
+
+  bool screenSoundMuted(String userId) => _mutedScreenSound.contains(userId);
+
+  void toggleScreenSound(String userId) {
+    if (!_mutedScreenSound.remove(userId)) _mutedScreenSound.add(userId);
+    _applyDeafen();
+    notifyListeners();
+  }
+
+  /// Liga/desliga a voz. Com o som da tela do Android ligado, o microfone continua aberto
+  /// (o som da tela vai junto dele) e só a voz é zerada.
+  Future<void> _setVoice(bool on) async {
+    final lp = room?.localParticipant;
+    if (lp == null) return;
+    if (_androidScreenAudio) {
+      final ok = await _screenAudioChannel.invokeMethod<bool>('setMicMuted', {'muted': !on}) ?? false;
+      if (ok) return;
+      await _stopAndroidScreenAudio(); // não deu: volta ao mudo normal
+    }
+    await lp.setMicrophoneEnabled(on, audioCaptureOptions: audioCaptureOptions());
+  }
+
+  Future<void> _startAndroidScreenAudio() async {
+    try {
+      final ok = await _screenAudioChannel.invokeMethod<bool>('start') ?? false;
+      if (!ok) {
+        notice = 'Sua tela está sendo compartilhada sem o som (o som da tela precisa do Android 10 ou mais novo).';
+        return;
+      }
+      _androidScreenAudio = true;
+      if (muted) {
+        // O som da tela vai pelo microfone: ele fica aberto, só com a voz zerada.
+        final zeroed = await _screenAudioChannel.invokeMethod<bool>('setMicMuted', {'muted': true}) ?? false;
+        if (zeroed) {
+          await room?.localParticipant?.setMicrophoneEnabled(true, audioCaptureOptions: audioCaptureOptions());
+        } else {
+          await _stopAndroidScreenAudio();
+        }
+      }
+    } catch (e) {
+      debugPrint('Erro no som da tela: $e');
+    }
+  }
+
+  Future<void> _stopAndroidScreenAudio() async {
+    if (!_androidScreenAudio) return;
+    _androidScreenAudio = false;
+    // Primeiro fecha o microfone de verdade (se está no mudo), depois tira a mistura:
+    // assim a voz não escapa nem por um instante.
+    if (muted) {
+      try {
+        await room?.localParticipant?.setMicrophoneEnabled(false);
+      } catch (_) {}
+    }
+    try {
+      await _screenAudioChannel.invokeMethod('stop');
+    } catch (_) {}
   }
 
   Future<void> toggleCamera() async {
@@ -390,6 +474,7 @@ class CallController extends ChangeNotifier {
     final ios = !kIsWeb && lkPlatformIs(PlatformType.iOS);
     if (screen) {
       if (ios) await BroadcastManager().requestStop();
+      await _stopAndroidScreenAudio();
       await lp.setScreenShareEnabled(false);
       screen = false;
       await _syncService();
@@ -401,16 +486,34 @@ class CallController extends ChangeNotifier {
       if (!kIsWeb && lkPlatformIsDesktop()) {
         final source = await pickSource();
         if (source == null) return;
-        final track = await LocalVideoTrack.createScreenShareTrack(screenCaptureOptions(sourceId: source.id));
-        await lp.publishVideoTrack(track, publishOptions: videoPublishOptions());
+        final options = screenCaptureOptions(sourceId: source.id);
+        if (_windowsScreenAudio) {
+          // Vídeo + som (do PC inteiro menos o Papo, ou só do app da janela escolhida).
+          final tracks = await LocalVideoTrack.createScreenShareTracksWithAudio(options);
+          for (final t in tracks.whereType<LocalVideoTrack>()) {
+            await lp.publishVideoTrack(t, publishOptions: videoPublishOptions());
+          }
+          for (final t in tracks.whereType<LocalAudioTrack>()) {
+            try {
+              await lp.publishAudioTrack(t, publishOptions: _screenAudioPublishOptions);
+            } catch (e) {
+              debugPrint('Erro ao enviar o som da tela: $e');
+              await t.stop();
+            }
+          }
+        } else {
+          final track = await LocalVideoTrack.createScreenShareTrack(options);
+          await lp.publishVideoTrack(track, publishOptions: videoPublishOptions());
+        }
       } else if (!kIsWeb && lkPlatformIs(PlatformType.android)) {
         final ok = await rtc.Helper.requestCapturePermission();
         if (!ok) return;
         // O Android exige o serviço com tipo "mediaProjection" rodando antes de capturar.
         await AndroidCallService.update(camera: camera, screen: true, text: 'Compartilhando sua tela');
-        await lp.setScreenShareEnabled(true, captureScreenAudio: _screenAudio, screenShareCaptureOptions: screenCaptureOptions());
+        await lp.setScreenShareEnabled(true, screenShareCaptureOptions: screenCaptureOptions());
+        if (_wantsAndroidScreenAudio && lp.isScreenShareEnabled()) await _startAndroidScreenAudio();
       } else {
-        await lp.setScreenShareEnabled(true, captureScreenAudio: _screenAudio, screenShareCaptureOptions: screenCaptureOptions());
+        await lp.setScreenShareEnabled(true, captureScreenAudio: _webScreenAudio, screenShareCaptureOptions: screenCaptureOptions());
       }
       // No iPhone o sistema mostra a escolha "Iniciar transmissão"; a tela só é publicada
       // quando a pessoa confirma (o evento LocalTrackPublished marca screen = true).
@@ -459,11 +562,12 @@ class CallController extends ChangeNotifier {
   Future<void> reapplyMicSettings() async {
     final lp = room?.localParticipant;
     if (lp == null) return;
-    final pub = lp.audioTrackPublications.firstOrNull;
+    final pub = lp.audioTrackPublications.where((p) => p.source == TrackSource.microphone).firstOrNull;
     try {
       if (pub != null) await lp.removePublishedTrack(pub.sid);
       await lp.setMicrophoneEnabled(true, audioCaptureOptions: audioCaptureOptions());
-      if (muted) await lp.setMicrophoneEnabled(false);
+      // Com o som da tela do Android, o microfone fica aberto e a voz já está zerada.
+      if (muted && !_androidScreenAudio) await lp.setMicrophoneEnabled(false);
     } catch (e) {
       debugPrint('Erro ao reaplicar microfone: $e');
     }
@@ -564,7 +668,7 @@ class CallController extends ChangeNotifier {
       })
       ..on<TrackSubscribedEvent>((e) {
         if (e.track is RemoteAudioTrack) {
-          if (deafened) e.publication.disable();
+          if (!_shouldPlay(e.participant, e.publication)) e.publication.disable();
           _applyVolume(e.participant);
         }
         if (e.publication.source == TrackSource.screenShareVideo && focusedKey == null) {
@@ -573,12 +677,13 @@ class CallController extends ChangeNotifier {
         notifyListeners();
       })
       ..on<TrackPublishedEvent>((e) {
-        if (deafened && e.publication.kind == TrackType.AUDIO) e.publication.disable();
+        if (e.publication.kind == TrackType.AUDIO && !_shouldPlay(e.participant, e.publication)) e.publication.disable();
         notifyListeners();
       })
       ..on<LocalTrackUnpublishedEvent>((e) {
         if (e.publication.source == TrackSource.screenShareVideo && screen) {
           screen = false;
+          unawaited(_stopAndroidScreenAudio());
           _syncService();
           _pushState();
         }

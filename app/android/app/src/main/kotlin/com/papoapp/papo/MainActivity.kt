@@ -5,6 +5,7 @@ import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -28,6 +29,40 @@ class MainActivity : FlutterActivity() {
                 "stop" -> {
                     stopService(Intent(this, CallService::class.java))
                     result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "papo/screen_audio").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "supported" -> result.success(ScreenAudio.supported)
+                "start" -> result.success(ScreenAudio.start())
+                "stop" -> {
+                    ScreenAudio.stop()
+                    result.success(true)
+                }
+                "setMicMuted" -> result.success(ScreenAudio.setMicMuted(call.argument<Boolean>("muted") ?: false))
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "papo/update").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "abi" -> result.success(Build.SUPPORTED_ABIS.firstOrNull() ?: "")
+                "cacheDir" -> result.success(cacheDir.absolutePath)
+                "install" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) {
+                        result.error("no_path", "sem arquivo", null)
+                    } else {
+                        Thread {
+                            try {
+                                UpdateInstaller.install(applicationContext, File(path))
+                                runOnUiThread { result.success(true) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("install_failed", e.toString(), null) }
+                            }
+                        }.start()
+                    }
                 }
                 else -> result.notImplemented()
             }

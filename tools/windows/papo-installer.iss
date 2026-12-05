@@ -40,3 +40,5 @@ Name: "{autodesktop}\Papo"; Filename: "{app}\Papo.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Papo.exe"; Description: "Abrir o Papo agora"; Flags: nowait postinstall skipifsilent
+; Atualização feita pelo próprio app (instalação silenciosa): abre o Papo de novo sozinho.
+Filename: "{app}\Papo.exe"; Flags: nowait; Check: WizardSilent

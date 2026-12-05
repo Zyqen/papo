@@ -16,6 +16,10 @@ class AppSettings extends ChangeNotifier {
   bool get movedToBuiltInServer => _p.getBool('movedToBuiltInServer') ?? false;
   set movedToBuiltInServer(bool v) => _set('movedToBuiltInServer', v);
 
+  /// Já perguntamos se a pessoa quer cadastrar e-mail (por conta).
+  bool askedEmail(String userId) => _p.getBool('askedEmail_$userId') ?? false;
+  void setAskedEmail(String userId) => _set('askedEmail_$userId', true);
+
   String? get token => _p.getString('token');
   set token(String? v) => _set('token', v);
 

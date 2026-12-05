@@ -2,6 +2,12 @@
 ///
 /// Para usar outro servidor por padrão, troque o endereço abaixo ou compile com
 /// --dart-define=PAPO_SERVER=endereço (o build automático do GitHub usa a variável PAPO_SERVER).
-/// Mesmo assim, dá para escolher outro servidor no app em "Trocar servidor".
 const _envServer = String.fromEnvironment('PAPO_SERVER');
 const defaultServerUrl = _envServer != '' ? _envServer : 'https://papo.yagop2709.workers.dev';
+
+/// Versão deste app (igual à de pubspec.yaml; um teste confere).
+const appVersion = '1.2.0';
+
+/// Repositório do GitHub de onde o app baixa as versões novas (página de Releases).
+/// Vazio = sem atualização automática.
+const updateRepo = 'Zyqen/papo';

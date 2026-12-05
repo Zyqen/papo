@@ -124,6 +124,7 @@ class AppState extends ChangeNotifier {
       api = Api(url, token: token);
       try {
         await _bootstrap();
+        unawaited(_refreshSession());
       } on ApiException catch (e) {
         if (e.status == 401) {
           settings.token = null;
@@ -166,13 +167,40 @@ class AppState extends ChangeNotifier {
     await _afterAuth(res);
   }
 
-  Future<void> register(String username, String displayName, String password) async {
+  Future<void> register(String username, String displayName, String password, {String? email}) async {
     final res = await api!.post('/api/auth/register', {
       'username': username,
       'displayName': displayName,
       'password': password,
+      if (email != null && email.isNotEmpty) 'email': email,
     }) as Map<String, dynamic>;
     await _afterAuth(res);
+  }
+
+  /// "Esqueci a senha": pede o código por e-mail. Devolve o e-mail (escondido) para onde foi.
+  Future<String> requestPasswordCode(String login) async {
+    final res = await api!.post('/api/auth/forgot', {'login': login.trim()}) as Map<String, dynamic>;
+    return (res['email'] ?? '') as String;
+  }
+
+  /// Confere o código do e-mail, troca a senha e já entra na conta.
+  Future<void> resetPassword(String login, String code, String newPassword) async {
+    final res = await api!.post('/api/auth/reset', {'login': login.trim(), 'code': code.trim(), 'password': newPassword}) as Map<String, dynamic>;
+    await _afterAuth(res);
+  }
+
+  /// Renova a sessão sem pedir senha (a sessão vale 1 ano a partir de cada abertura do app).
+  Future<void> _refreshSession() async {
+    try {
+      final res = await api!.post('/api/auth/refresh', {}) as Map<String, dynamic>;
+      final token = res['token'];
+      if (token is String && token.isNotEmpty) {
+        settings.token = token;
+        api!.token = token;
+      }
+    } catch (_) {
+      // Sem problema: a sessão atual continua valendo.
+    }
   }
 
   Future<void> _afterAuth(Map<String, dynamic> res) async {
@@ -595,6 +623,12 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   Future<void> updateProfile(Map<String, dynamic> changes) async {
     final res = await api!.patch('/api/me', changes) as Map<String, dynamic>;
+    // Trocar a senha encerra as outras sessões e devolve uma nova para este aparelho.
+    final token = res['token'];
+    if (token is String && token.isNotEmpty) {
+      settings.token = token;
+      api!.token = token;
+    }
     me = SelfUser.fromJson(res);
     notifyListeners();
   }
