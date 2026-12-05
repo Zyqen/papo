@@ -94,6 +94,16 @@ export class RateLimiter {
     this.windowMs = windowMs;
     this.hits = new Map();
   }
+  /** Ainda pode? (sem contar esta vez) */
+  allowed(key) {
+    const now = Date.now();
+    const arr = (this.hits.get(key) ?? []).filter((t) => now - t <= this.windowMs);
+    return arr.length < this.max;
+  }
+  /** Esquece as tentativas (ex.: acertou a senha). */
+  reset(key) {
+    this.hits.delete(key);
+  }
   check(key) {
     const now = Date.now();
     let arr = this.hits.get(key);

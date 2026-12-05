@@ -7,6 +7,8 @@ import net from 'node:net';
 import WebSocket from 'ws';
 import { loadConfig } from '../src/config.js';
 import { createApp, makeLogger } from '../src/app.js';
+import { totpCode, TOTP_STEP_S } from '../src/security.js';
+import { signToken } from '../src/token.js';
 
 // PAPO_TEST_URL=http://127.0.0.1:8787 roda os mesmos testes num servidor já ligado
 // (ex.: a versão Cloudflare com "wrangler dev"), em vez de abrir um servidor Node aqui.
@@ -66,6 +68,21 @@ function mailText(raw) {
   return Buffer.from(body, 'base64').toString('utf8');
 }
 
+/** Último código de 6 números mandado para [to] num e-mail que tem o texto [hint]. */
+function lastCode(to, hint) {
+  for (let i = mails.length - 1; i >= 0; i--) {
+    if (!mails[i].includes(`To: <${to}>`)) continue;
+    const text = mailText(mails[i]);
+    if (!text.includes(hint)) continue;
+    const m = text.match(/\b(\d{6})\b/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+const nowStep = () => Math.floor(Date.now() / 1000 / TOTP_STEP_S);
+
 before(async () => {
   if (external) {
     base = external.replace(/\/$/, '');
@@ -77,7 +94,7 @@ before(async () => {
     dataDir: tmp,
     port: 0,
     embeddedLivekit: false,
-    extra: { mail: { host: '127.0.0.1', port: smtpPort, secure: false, user: 'papo@exemplo.com', pass: 'x', from: 'papo@exemplo.com', fromName: 'Papo' } },
+    extra: { authPerMinute: 1000, mail: { host: '127.0.0.1', port: smtpPort, secure: false, user: 'papo@exemplo.com', pass: 'x', from: 'papo@exemplo.com', fromName: 'Papo' } },
   });
   app = createApp(cfg, { log: makeLogger('silent') });
   const addr = await app.listen();
@@ -169,30 +186,41 @@ test('health', async () => {
 });
 
 test('cadastro e login', async () => {
-  let r = await api('POST', '/api/auth/register', { body: { username: 'Ana', displayName: 'Ana Souza', password: 'senha123' } });
+  // Sem e-mail não dá; senha fácil demais também não.
+  let r = await api('POST', '/api/auth/register', { body: { username: 'Ana', displayName: 'Ana Souza', password: 'girassol42' } });
+  assert.equal(r.status, 400);
+  assert.equal(r.data.error.code, 'email_required');
+  r = await api('POST', '/api/auth/register', { body: { username: 'Ana', password: 'senha123', email: 'ana@exemplo.com' } });
+  assert.equal(r.data.error.code, 'weak_password');
+  r = await api('POST', '/api/auth/register', { body: { username: 'Ana', password: 'ana12345', email: 'ana@exemplo.com' } });
+  assert.equal(r.data.error.code, 'weak_password', 'senha com o nome de usuário');
+
+  r = await api('POST', '/api/auth/register', { body: { username: 'Ana', displayName: 'Ana Souza', password: 'girassol42', email: 'ana.old@exemplo.com', device: 'Teste · Node' } });
   assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(r.data.user.emailVerified, false);
+  assert.equal(r.data.user.twoFactor, null);
   assert.equal(r.data.user.username, 'ana');
   state.ana = r.data;
 
-  r = await api('POST', '/api/auth/register', { body: { username: 'bruno', displayName: 'Bruno', password: 'senha456' } });
+  r = await api('POST', '/api/auth/register', { body: { username: 'bruno', displayName: 'Bruno', password: 'senha456', email: 'bruno@exemplo.com' } });
   assert.equal(r.status, 201);
   state.bruno = r.data;
 
-  r = await api('POST', '/api/auth/register', { body: { username: 'carla', password: 'senha789' } });
+  r = await api('POST', '/api/auth/register', { body: { username: 'carla', password: 'senha789', email: 'carla@exemplo.com' } });
   assert.equal(r.status, 201);
   assert.equal(r.data.user.displayName, 'carla');
   state.carla = r.data;
 
-  r = await api('POST', '/api/auth/register', { body: { username: 'ana', password: 'outra123' } });
+  r = await api('POST', '/api/auth/register', { body: { username: 'ana', password: 'outra123', email: 'outra@exemplo.com' } });
   assert.equal(r.status, 409);
 
-  r = await api('POST', '/api/auth/register', { body: { username: 'a b', password: 'outra123' } });
+  r = await api('POST', '/api/auth/register', { body: { username: 'a b', password: 'outra123', email: 'outra@exemplo.com' } });
   assert.equal(r.status, 400);
 
-  r = await api('POST', '/api/auth/register', { body: { username: 'dudu', password: '123' } });
+  r = await api('POST', '/api/auth/register', { body: { username: 'dudu', password: '123', email: 'outra@exemplo.com' } });
   assert.equal(r.status, 400);
 
-  r = await api('POST', '/api/auth/login', { body: { username: 'ANA', password: 'senha123' } });
+  r = await api('POST', '/api/auth/login', { body: { username: 'ANA', password: 'girassol42' } });
   assert.equal(r.status, 200);
   assert.ok(r.data.token);
 
@@ -581,10 +609,15 @@ test('e-mail na conta, entrar pelo e-mail e sessão renovada', async () => {
   r = await api('POST', '/api/auth/login', { body: { username: 'duda@exemplo.com', password: 'senha111' } });
   assert.equal(r.status, 200);
 
+  // Trocar o e-mail pede a senha atual.
   r = await api('PATCH', '/api/me', { token: state.ana.token, body: { email: 'ana@exemplo.com' } });
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 400);
+  r = await api('PATCH', '/api/me', { token: state.ana.token, body: { email: 'ana@exemplo.com', currentPassword: 'girassol42' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.email, 'ana@exemplo.com');
-  r = await api('PATCH', '/api/me', { token: state.bruno.token, body: { email: 'ana@exemplo.com' } });
+  r = await api('PATCH', '/api/me', { token: state.ana.token, body: { email: '' } });
+  assert.equal(r.data.error.code, 'email_required');
+  r = await api('PATCH', '/api/me', { token: state.bruno.token, body: { email: 'ana@exemplo.com', currentPassword: 'novasenha' } });
   assert.equal(r.status, 409);
   // Os outros não veem o e-mail.
   r = await api('GET', `/api/users/${state.ana.user.id}`, { token: state.bruno.token });
@@ -604,9 +637,6 @@ test('esqueci a senha: código por e-mail', async (t) => {
   let r = await api('GET', '/api/health');
   assert.equal(r.data.passwordReset, true);
 
-  r = await api('POST', '/api/auth/forgot', { body: { login: 'carla' } });
-  assert.equal(r.status, 400);
-  assert.equal(r.data.error.code, 'no_email');
   r = await api('POST', '/api/auth/forgot', { body: { login: 'ninguem' } });
   assert.equal(r.status, 404);
 
@@ -638,7 +668,7 @@ test('esqueci a senha: código por e-mail', async (t) => {
 
   // Cinco erros e o código para de valer.
   await api('POST', '/api/auth/forgot', { body: { login: 'duda' } });
-  const code2 = mailText(mails.at(-1)).match(/\b(\d{6})\b/)[1];
+  const code2 = lastCode('duda@exemplo.com', 'nova senha');
   const bad2 = code2 === '000000' ? '111111' : '000000';
   for (let i = 0; i < 5; i++) await api('POST', '/api/auth/reset', { body: { login: 'duda', code: bad2, password: 'outra1234' } });
   r = await api('POST', '/api/auth/reset', { body: { login: 'duda', code: code2, password: 'outra1234' } });
@@ -650,4 +680,193 @@ test('esqueci a senha: código por e-mail', async (t) => {
   assert.ok(r.data.token);
   assert.equal((await api('GET', '/api/me', { token: fresh })).status, 401);
   assert.equal((await api('GET', '/api/me', { token: r.data.token })).status, 200);
+});
+
+test('confirmar o e-mail', async (t) => {
+  if (external && !process.env.PAPO_TEST_SMTP_PORT) return t.skip('sem SMTP de teste');
+  let r = await api('GET', '/api/me/security', { token: state.carla.token });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.emailVerified, false);
+  assert.equal(r.data.twoFactor, null);
+  assert.equal(r.data.loginAlerts, true);
+
+  r = await api('POST', '/api/me/email/send-code', { token: state.carla.token });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.email, 'ca***@exemplo.com');
+  const code = lastCode('carla@exemplo.com', 'confirmar');
+  assert.ok(code);
+  r = await api('POST', '/api/me/email/verify', { token: state.carla.token, body: { code: code === '000000' ? '111111' : '000000' } });
+  assert.equal(r.data.error.code, 'bad_code');
+  r = await api('POST', '/api/me/email/verify', { token: state.carla.token, body: { code } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.emailVerified, true);
+  r = await api('POST', '/api/me/email/send-code', { token: state.carla.token });
+  assert.equal(r.data.alreadyVerified, true);
+});
+
+test('aparelhos conectados: lista, desconectar um, desconectar os outros, sair', async (t) => {
+  // Novo acesso com e-mail confirmado: chega o aviso por e-mail.
+  const before = mails.length;
+  let r = await api('POST', '/api/auth/login', { body: { username: 'carla', password: 'senha789', device: 'Android · Celular da Carla' } });
+  assert.equal(r.status, 200);
+  const phone = r.data.token;
+  if (!external || process.env.PAPO_TEST_SMTP_PORT) {
+    for (let i = 0; i < 50 && !mails.slice(before).some((m) => mailText(m).includes('acabou de ser acessada')); i++) await waitMs(50);
+    const alert = mails.slice(before).map(mailText).find((m) => m.includes('acabou de ser acessada'));
+    assert.ok(alert, 'aviso de novo acesso');
+    assert.match(alert, /Android · Celular da Carla/);
+  }
+
+  r = await api('GET', '/api/me/sessions', { token: phone });
+  assert.equal(r.status, 200);
+  const mine = r.data.find((s) => s.current);
+  assert.equal(mine.device, 'Android · Celular da Carla');
+  const other = r.data.find((s) => !s.current);
+  assert.ok(other, 'o aparelho do cadastro também aparece');
+
+  // O PC (token do cadastro) está conectado: ao ser desconectado, recebe o aviso e cai.
+  const ws = await connectWs(state.carla.token);
+  r = await api('GET', '/api/me/sessions', { token: phone });
+  assert.equal(r.data.find((s) => s.id === other.id).online, true);
+  r = await api('DELETE', `/api/me/sessions/${mine.id}`, { token: phone });
+  assert.equal(r.status, 400, 'este aparelho sai pelo "Sair"');
+  r = await api('DELETE', '/api/me/sessions/nao-existe', { token: phone });
+  assert.equal(r.status, 404);
+  r = await api('DELETE', `/api/me/sessions/${other.id}`, { token: phone });
+  assert.equal(r.status, 200);
+  await ws.waitFor('session.revoked');
+  assert.equal((await api('GET', '/api/me', { token: state.carla.token })).status, 401);
+
+  // Desconectar todos os outros.
+  r = await api('POST', '/api/auth/login', { body: { username: 'carla', password: 'senha789', device: 'Windows · PC' } });
+  const pc = r.data.token;
+  r = await api('POST', '/api/me/sessions/logout-others', { token: phone });
+  assert.equal(r.status, 200);
+  assert.equal((await api('GET', '/api/me', { token: pc })).status, 401);
+  assert.equal((await api('GET', '/api/me', { token: phone })).status, 200);
+  assert.equal((await api('GET', '/api/me', { token: r.data.token })).status, 200);
+
+  // Sair desconecta só este aparelho.
+  r = await api('POST', '/api/auth/logout', { token: phone });
+  assert.equal(r.status, 200);
+  assert.equal((await api('GET', '/api/me', { token: phone })).status, 401);
+
+  r = await api('POST', '/api/auth/login', { body: { username: 'carla', password: 'senha789' } });
+  state.carla.token = r.data.token;
+
+  // Tokens antigos (de antes da lista de aparelhos) continuam valendo, até "desconectar os outros".
+  if (external) return t.diagnostic('token antigo: só no Node');
+  // (a ana nunca trocou a senha nem desconectou aparelhos; o bruno trocou a senha, então os dele já caíram)
+  assert.equal((await api('GET', '/api/me', { token: signToken(app.cfg, app.model.userRow(state.bruno.user.id)) })).status, 401);
+  const legacy = signToken(app.cfg, app.model.userRow(state.ana.user.id));
+  r = await api('POST', '/api/auth/refresh', { token: legacy, body: { device: 'iPhone' } });
+  assert.equal(r.status, 200, 'token antigo ainda vale');
+  const upgraded = r.data.token;
+  r = await api('GET', '/api/me/sessions', { token: upgraded });
+  assert.ok(r.data.some((s) => s.current && s.device === 'iPhone'));
+  r = await api('POST', '/api/me/sessions/logout-others', { token: upgraded });
+  assert.equal((await api('GET', '/api/me', { token: legacy })).status, 401);
+  assert.equal((await api('GET', '/api/me', { token: upgraded })).status, 200);
+  assert.equal((await api('GET', '/api/me', { token: state.ana.token })).status, 401, 'o aparelho do cadastro caiu junto');
+});
+
+test('verificação em 2 etapas com app autenticador e códigos de recuperação', async () => {
+  const tok = state.carla.token;
+  let r = await api('POST', '/api/me/2fa/totp/setup', { token: tok, body: { password: 'errada' } });
+  assert.equal(r.data.error.code, 'bad_password');
+  r = await api('POST', '/api/me/2fa/totp/setup', { token: tok, body: { password: 'senha789' } });
+  assert.equal(r.status, 200);
+  const { secret, uri } = r.data;
+  assert.match(uri, /^otpauth:\/\/totp\/Papo%3Acarla\?secret=[A-Z2-7]+&issuer=Papo/);
+
+  const step = nowStep();
+  r = await api('POST', '/api/me/2fa/totp/enable', { token: tok, body: { code: totpCode(secret, step + 50) } });
+  assert.equal(r.data.error.code, 'bad_code');
+  r = await api('POST', '/api/me/2fa/totp/enable', { token: tok, body: { code: totpCode(secret, step) } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.twoFactor, 'totp');
+  assert.equal(r.data.backupCodes.length, 10);
+  const backup = r.data.backupCodes;
+
+  // Entrar agora pede o código: a senha sozinha não basta.
+  r = await api('POST', '/api/auth/login', { body: { username: 'carla', password: 'senha789' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.token, undefined);
+  assert.equal(r.data.twoFactor.method, 'totp');
+  const ticket = r.data.twoFactor.ticket;
+  assert.equal((await api('GET', '/api/me', { token: ticket })).status, 401, 'o bilhete não é uma sessão');
+  r = await api('POST', '/api/auth/2fa', { body: { ticket: tok, code: totpCode(secret, step + 1) } });
+  assert.equal(r.data.error.code, 'ticket_expired', 'uma sessão não é um bilhete');
+  r = await api('POST', '/api/auth/2fa', { body: { ticket, code: '123456' === totpCode(secret, step + 1) ? '654321' : '123456' } });
+  assert.equal(r.data.error.code, 'bad_code');
+  r = await api('POST', '/api/auth/2fa', { body: { ticket, code: totpCode(secret, step), device: 'Teste' } });
+  assert.equal(r.data.error?.code, 'bad_code', 'o código já usado não vale de novo');
+  r = await api('POST', '/api/auth/2fa', { body: { ticket, code: totpCode(secret, step + 1), device: 'Teste' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.ok(r.data.token);
+  assert.equal((await api('GET', '/api/me', { token: r.data.token })).status, 200);
+
+  // Código de recuperação: vale uma vez só (maiúsculas e sem traço também servem).
+  const code = backup[0].toUpperCase().replace('-', '');
+  r = await api('POST', '/api/auth/2fa', { body: { ticket, code } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  r = await api('POST', '/api/auth/2fa', { body: { ticket, code } });
+  assert.equal(r.data.error.code, 'bad_code');
+  r = await api('GET', '/api/me/security', { token: tok });
+  assert.equal(r.data.backupCodesLeft, 9);
+
+  r = await api('POST', '/api/me/2fa/backup-codes', { token: tok, body: { password: 'senha789' } });
+  assert.equal(r.data.backupCodes.length, 10);
+  r = await api('POST', '/api/auth/2fa', { body: { ticket, code: backup[1] } });
+  assert.equal(r.data.error.code, 'bad_code', 'os códigos antigos param de valer');
+
+  r = await api('POST', '/api/me/2fa/disable', { token: tok, body: { password: 'errada' } });
+  assert.equal(r.status, 400);
+  r = await api('POST', '/api/me/2fa/disable', { token: tok, body: { password: 'senha789' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.twoFactor, null);
+  r = await api('POST', '/api/auth/login', { body: { username: 'carla', password: 'senha789' } });
+  assert.ok(r.data.token);
+});
+
+test('verificação em 2 etapas por e-mail', async (t) => {
+  if (external && !process.env.PAPO_TEST_SMTP_PORT) return t.skip('sem SMTP de teste');
+  const tok = state.carla.token;
+  // bruno não confirmou o e-mail: não pode ligar por e-mail.
+  let r = await api('POST', '/api/me/2fa/email/enable', { token: state.bruno.token, body: { password: 'novasenha' } });
+  assert.equal(r.data.error.code, 'email_not_verified');
+  r = await api('POST', '/api/me/2fa/email/enable', { token: tok, body: { password: 'senha789' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.twoFactor, 'email');
+
+  r = await api('PATCH', '/api/me', { token: tok, body: { email: 'carla2@exemplo.com', currentPassword: 'senha789' } });
+  assert.equal(r.data.error.code, 'two_factor_email', 'não troca o e-mail com a 2ª etapa por e-mail ligada');
+
+  r = await api('POST', '/api/auth/login', { body: { username: 'carla', password: 'senha789' } });
+  assert.equal(r.data.twoFactor.method, 'email');
+  assert.equal(r.data.twoFactor.email, 'ca***@exemplo.com');
+  const ticket = r.data.twoFactor.ticket;
+  r = await api('POST', '/api/auth/2fa/resend', { body: { ticket } });
+  assert.equal(r.status, 200);
+  const code = lastCode('carla@exemplo.com', 'terminar de entrar');
+  r = await api('POST', '/api/auth/2fa', { body: { ticket, code } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.ok(r.data.token);
+  r = await api('POST', '/api/auth/2fa', { body: { ticket, code } });
+  assert.equal(r.data.error.code, 'code_expired', 'o código vale uma vez');
+
+  r = await api('POST', '/api/me/2fa/disable', { token: tok, body: { password: 'senha789' } });
+  assert.equal(r.data.twoFactor, null);
+});
+
+test('muitas senhas erradas travam a conta por um tempo', async () => {
+  let r = await api('POST', '/api/auth/register', { body: { username: 'fabio', password: 'abacaxi77', email: 'fabio@exemplo.com' } });
+  assert.equal(r.status, 201);
+  for (let i = 0; i < 10; i++) {
+    r = await api('POST', '/api/auth/login', { body: { username: 'fabio', password: `errada${i}` } });
+    assert.equal(r.status, 401);
+  }
+  r = await api('POST', '/api/auth/login', { body: { username: 'fabio', password: 'abacaxi77' } });
+  assert.equal(r.status, 429);
+  assert.equal(r.data.error.code, 'account_locked');
 });

@@ -81,7 +81,31 @@ CREATE TABLE IF NOT EXISTS read_states (
   PRIMARY KEY (user_id, channel_id)
 );
 
--- Códigos de "esqueci a senha" (um por usuário; guarda só o hash do código).
+-- Aparelhos conectados: cada login vira uma sessão, que dá para ver e desconectar.
+CREATE TABLE IF NOT EXISTS sessions (
+  id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device       TEXT NOT NULL DEFAULT '',
+  place        TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+
+-- Códigos mandados por e-mail (confirmar e-mail, entrar com verificação em 2 etapas,
+-- esqueci a senha). Um por usuário e finalidade; guarda só o hash do código.
+CREATE TABLE IF NOT EXISTS auth_codes (
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose      TEXT NOT NULL,
+  code_hash    TEXT NOT NULL,
+  expires_at   INTEGER NOT NULL,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  sent_count   INTEGER NOT NULL DEFAULT 0,
+  window_start INTEGER NOT NULL,
+  PRIMARY KEY (user_id, purpose)
+);
+
+-- (Antigo) códigos de "esqueci a senha". Hoje ficam em auth_codes.
 CREATE TABLE IF NOT EXISTS password_resets (
   user_id      TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   code_hash    TEXT NOT NULL,
@@ -96,6 +120,16 @@ CREATE TABLE IF NOT EXISTS password_resets (
 const ADDED_USER_COLUMNS = [
   ['email', 'TEXT'],
   ['pwd_changed_at', 'INTEGER NOT NULL DEFAULT 0'],
+  // Segurança (1.3): e-mail confirmado, verificação em 2 etapas e aparelhos.
+  ['email_verified_at', 'INTEGER'],
+  ['two_factor', 'TEXT'], // null, 'totp' (app autenticador) ou 'email'
+  ['totp_secret', 'TEXT'], // cifrado
+  ['totp_pending', 'TEXT'], // cifrado, enquanto a pessoa configura o app
+  ['totp_last_step', 'INTEGER NOT NULL DEFAULT 0'],
+  ['backup_codes', 'TEXT'], // JSON com os hashes dos códigos de recuperação
+  ['login_alerts', 'INTEGER NOT NULL DEFAULT 1'],
+  // Sessões antigas (de antes da lista de aparelhos) valem só enquanto for 0.
+  ['sessions_epoch', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 /**

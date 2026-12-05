@@ -75,9 +75,34 @@ export default {
       if (!UPLOAD_FILE_RE.test(file)) return new Response('Arquivo não encontrado.', { status: 404, headers: CORS });
       return fileStub(env, file).fetch(`https://arquivos/f/${file}`, { method: request.method, headers: request.headers });
     }
-    return env.PAPO.get(env.PAPO.idFromName('papo')).fetch(request);
+    return env.PAPO.get(env.PAPO.idFromName('papo')).fetch(withPlace(request));
   },
 };
+
+/**
+ * Cidade/país de onde veio o acesso (do Cloudflare), para a lista de aparelhos e o aviso
+ * de novo acesso. Vai num cabeçalho interno (o que vier do app com esse nome é trocado).
+ */
+function withPlace(request) {
+  if ((request.headers.get('upgrade') ?? '').toLowerCase() === 'websocket') return request;
+  const cf = request.cf ?? {};
+  let country = cf.country ?? '';
+  try {
+    if (country) country = new Intl.DisplayNames(['pt-BR'], { type: 'region' }).of(country) ?? country;
+  } catch {}
+  const place = [cf.city, cf.region && cf.region !== cf.city ? cf.region : '', country].filter(Boolean).join(', ');
+  const fwd = new Request(request);
+  fwd.headers.set('x-papo-place', encodeURIComponent(place.slice(0, 80)));
+  return fwd;
+}
+
+function placeOf(request) {
+  try {
+    return decodeURIComponent(request.headers.get('x-papo-place') ?? '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80);
+  } catch {
+    return '';
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Banco, tempo real e API.
@@ -145,6 +170,7 @@ export class PapoServer extends DurableObject {
     this.cfg = {
       jwtSecret: secret,
       allowRegistration: String(env.ALLOW_REGISTRATION ?? 'true') !== 'false',
+      authPerMinute: Number(env.AUTH_PER_MINUTE || 30) || 30,
       maxUploadBytes: Number(env.MAX_UPLOAD_MB || 25) * 1024 * 1024,
       livekit: {
         apiKey: String(env.LIVEKIT_API_KEY ?? '').trim(),
@@ -158,7 +184,9 @@ export class PapoServer extends DurableObject {
     this.router = new Router();
     const mail = mailConfig((name) => env[name]);
     const mailer = mail ? { send: (msg) => sendMail(mail, msg) } : null;
-    registerRoutes(this.router, { cfg: this.cfg, db: this.db, model: this.model, hub: this.hub, files: this.#files(env), mailer });
+    registerRoutes(this.router, { cfg: this.cfg, db: this.db, model: this.model, hub: this.hub, files: this.#files(env), mailer,
+      background: (p) => this.ctx.waitUntil(p.catch((e) => log.error('Tarefa em segundo plano falhou:', e?.message ?? e))),
+    });
   }
 
   #files(env) {
@@ -207,6 +235,7 @@ export class PapoServer extends DurableObject {
         user,
         query: url.searchParams,
         ip: request.headers.get('cf-connecting-ip') ?? '',
+        place: placeOf(request),
         origin: { proto: url.protocol.replace(':', ''), host: url.host },
         header: (name) => request.headers.get(name) ?? undefined,
         json: async () => parseJsonBody(await readText(request, JSON_LIMIT)),

@@ -3,21 +3,25 @@
 // Cada rota recebe ctx = { params, user, query, json(), header(nome), ip, origin }.
 // Os arquivos enviados ficam em "files" = { save(nomeArquivo, ctx) -> bytes, exists(nomeArquivo) }.
 import bcrypt from 'bcryptjs';
-import { createHmac, timingSafeEqual } from 'node:crypto';
-import { Buffer } from 'node:buffer';
+import { createHmac } from 'node:crypto';
 import { newId, newInviteCode, randomHex, randomInt } from './ids.js';
 import { HttpError, bad, forbidden, notFound, RateLimiter } from './http.js';
 import { publicUser, selfUser } from './model.js';
-import { signToken } from './token.js';
+import { signToken, signTicket, verifyTicket } from './token.js';
 import { createVoiceToken, publicLivekitUrl } from './voice.js';
-import { EMAIL_RE, maskEmail, resetEmail } from './mail.js';
+import { EMAIL_RE, maskEmail, resetEmail, verifyEmail, loginCodeEmail, loginAlertEmail } from './mail.js';
+import {
+  passwordProblem, verifyTotp, newTotpSecret, totpUri, sealSecret, openSecret,
+  newBackupCodes, backupHash, looksLikeBackupCode, safeEqual, deviceName,
+} from './security.js';
 
 const USERNAME_RE = /^[a-z0-9_.]{3,32}$/;
 const UPLOAD_URL_RE = /^\/uploads\/[A-Za-z0-9_-]+\.[a-z0-9]{1,8}$/;
 const STATUS_PREFS = ['online', 'idle', 'dnd', 'invisible'];
-const RESET_TTL_MS = 15 * 60 * 1000; // o código do e-mail vale 15 minutos
-const RESET_MAX_ATTEMPTS = 5; // tentativas erradas por código
-const RESET_MAX_PER_HOUR = 5; // códigos enviados por conta, por hora
+// Códigos por e-mail: quanto tempo valem, para cada finalidade.
+const CODE_TTL_MS = { reset: 15 * 60 * 1000, verify: 30 * 60 * 1000, login: 10 * 60 * 1000 };
+const CODE_MAX_ATTEMPTS = 5; // tentativas erradas por código
+const CODES_PER_HOUR = 5; // códigos enviados por conta e finalidade, por hora
 
 export const UPLOAD_TYPES = {
   'image/png': 'png',
@@ -74,8 +78,8 @@ function extOf(name) {
   return name.slice(i + 1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8);
 }
 
-export function registerRoutes(router, { cfg, db, model, hub, files, mailer = null }) {
-  const authLimiter = new RateLimiter(30, 60_000);
+export function registerRoutes(router, { cfg, db, model, hub, files, mailer = null, background = (p) => p.catch(() => {}) }) {
+  const authLimiter = new RateLimiter(cfg.authPerMinute || 30, 60_000);
   const limit = (ctx) => {
     if (!authLimiter.check(ctx.ip || 'x')) throw new HttpError(429, 'Muitas tentativas. Espere um minuto.', 'rate_limited');
   };
@@ -84,7 +88,158 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
     const other = email ? model.userByEmail(email) : null;
     return other && other.id !== exceptId;
   };
-  const codeHash = (userId, code) => createHmac('sha256', cfg.jwtSecret).update(`reset:${userId}:${code}`).digest('hex');
+  const passwordFailures = new RateLimiter(10, 15 * 60_000); // senha errada, por conta
+  const codeFailures = new RateLimiter(10, 15 * 60_000); // código errado na 2ª etapa, por conta
+  const accountLocked = () =>
+    new HttpError(429, 'Muitas tentativas erradas nesta conta. Espere 15 minutos ou use "Esqueci minha senha".', 'account_locked');
+
+  /** Senha nova (cadastro, troca, esqueci a senha): precisa ser forte o bastante. */
+  const newPassword = (v, username) => {
+    const p = str(v, 'senha', { min: 1, max: 128, trim: false });
+    const problem = passwordProblem(p, username);
+    if (problem) throw bad(problem, 'weak_password');
+    return p;
+  };
+  /** Confere a senha atual (telas de segurança). Errar muitas vezes trava a conta por 15 min. */
+  const requirePassword = async (user, password, label = 'Senha incorreta.') => {
+    const p = str(password, 'senha', { min: 1, max: 128, trim: false });
+    if (!passwordFailures.allowed(user.id)) throw accountLocked();
+    if (!(await bcrypt.compare(p, user.password_hash))) {
+      passwordFailures.check(user.id);
+      throw bad(label, 'bad_password');
+    }
+  };
+
+  /** Cria o aparelho (sessão) e o token dele. */
+  const startSession = (row, ctx, body) => {
+    const sid = model.createSession(row.id, { device: deviceName(body?.device), place: ctx.place ?? '' });
+    return { token: signToken(cfg, row, sid), user: selfUser(row), sid };
+  };
+
+  /** Entrou: cria o aparelho e, se a pessoa quiser, avisa por e-mail. */
+  const finishLogin = (row, ctx, body) => {
+    const { token, user } = startSession(row, ctx, body);
+    if (mailer && row.login_alerts && row.email && row.email_verified_at) {
+      let when = '';
+      try {
+        when = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+      } catch {
+        when = new Date().toISOString();
+      }
+      const msg = loginAlertEmail(row.display_name, { device: deviceName(body?.device), place: ctx.place ?? '', when });
+      background(mailer.send({ to: row.email, ...msg }).catch((e) => console.error('Falha no aviso de acesso:', e?.message ?? e)));
+    }
+    return { token, user };
+  };
+
+  /**
+   * Senha certa, mas falta o código: devolve um "bilhete" para a segunda etapa (e manda o
+   * código por e-mail, se for o caso). Se o e-mail falhar, o bilhete vale do mesmo jeito:
+   * dá para entrar com um código de recuperação ou com o último código que chegou.
+   */
+  const secondStep = async (row) => {
+    const method = row.two_factor;
+    let emailError = null;
+    if (method === 'email') {
+      try {
+        await sendCode(row, 'login', row.email, (code) => loginCodeEmail(row.display_name, code));
+      } catch (e) {
+        if (!(e instanceof HttpError)) throw e;
+        emailError = e.message;
+      }
+    }
+    return {
+      twoFactor: {
+        method,
+        ticket: signTicket(cfg, row, method),
+        email: method === 'email' ? maskEmail(row.email) : null,
+        emailError,
+      },
+    };
+  };
+
+  const afterSecurityChange = (userId) => {
+    const row = model.userRow(userId);
+    hub.send(userId, 'self.update', selfUser(row));
+    return selfUser(row);
+  };
+
+  // ----- códigos por e-mail (confirmar e-mail, 2ª etapa, esqueci a senha) -----
+  const codeHash = (userId, purpose, code) => createHmac('sha256', cfg.jwtSecret).update(`${purpose}:${userId}:${code}`).digest('hex');
+  const sendCode = async (user, purpose, to, message) => {
+    if (!mailer) throw new HttpError(503, 'O envio de e-mail ainda não foi configurado neste servidor.', 'email_not_configured');
+    const now = Date.now();
+    const prev = db.get('SELECT * FROM auth_codes WHERE user_id = ? AND purpose = ?', user.id, purpose);
+    const freshWindow = !prev || now - prev.window_start > 60 * 60 * 1000;
+    const sent = freshWindow ? 0 : prev.sent_count;
+    if (sent >= CODES_PER_HOUR) throw new HttpError(429, 'Você já pediu muitos códigos. Espere um pouco e tente de novo.', 'rate_limited');
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    db.run(
+      `INSERT INTO auth_codes (user_id, purpose, code_hash, expires_at, attempts, sent_count, window_start) VALUES (?, ?, ?, ?, 0, ?, ?)
+       ON CONFLICT(user_id, purpose) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0,
+         sent_count = excluded.sent_count, window_start = excluded.window_start`,
+      user.id, purpose, codeHash(user.id, purpose, code), now + CODE_TTL_MS[purpose], sent + 1, freshWindow ? now : prev.window_start,
+    );
+    try {
+      await mailer.send({ to, ...message(code) });
+    } catch (e) {
+      console.error('Falha ao enviar e-mail:', e?.message ?? e);
+      throw new HttpError(502, 'Não foi possível enviar o e-mail agora. Tente de novo daqui a pouco.', 'email_failed');
+    }
+  };
+  /** Confere o código (lança erro se errado/expirado). Certo: o código é apagado (vale uma vez). */
+  const checkCode = (user, purpose, code) => {
+    const row = db.get('SELECT * FROM auth_codes WHERE user_id = ? AND purpose = ?', user.id, purpose);
+    if (!row || row.expires_at < Date.now()) throw bad('Esse código expirou. Peça um novo.', 'code_expired');
+    if (row.attempts >= CODE_MAX_ATTEMPTS) throw bad('Muitas tentativas erradas. Peça um novo código.', 'code_expired');
+    if (!safeEqual(codeHash(user.id, purpose, String(code)), row.code_hash)) {
+      db.run('UPDATE auth_codes SET attempts = attempts + 1 WHERE user_id = ? AND purpose = ?', user.id, purpose);
+      throw bad('Código incorreto. Confira o e-mail e tente de novo.', 'bad_code');
+    }
+    db.run('DELETE FROM auth_codes WHERE user_id = ? AND purpose = ?', user.id, purpose);
+  };
+
+  // ----- verificação em 2 etapas -----
+  const backupList = (user) => {
+    try {
+      const list = JSON.parse(user.backup_codes || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  };
+  /** Confere o código da 2ª etapa: app autenticador, e-mail ou código de recuperação. */
+  const checkSecondFactor = async (row, code) => {
+    if (looksLikeBackupCode(code)) {
+      const h = backupHash(cfg, row.id, code);
+      const list = backupList(model.userRow(row.id));
+      const i = list.findIndex((x) => safeEqual(x, h));
+      if (i < 0) return false;
+      list.splice(i, 1);
+      db.run('UPDATE users SET backup_codes = ? WHERE id = ?', JSON.stringify(list), row.id);
+      return true;
+    }
+    const digits = code.replace(/\D/g, '');
+    if (row.two_factor === 'totp') {
+      const secret = await openSecret(cfg, row.totp_secret);
+      if (!secret) return false;
+      // Relê o último código usado depois do "await": o mesmo código não entra duas vezes.
+      const step = verifyTotp(secret, digits, model.userRow(row.id).totp_last_step);
+      if (step === null) return false;
+      db.run('UPDATE users SET totp_last_step = ? WHERE id = ?', step, row.id);
+      return true;
+    }
+    if (row.two_factor === 'email') {
+      try {
+        checkCode(row, 'login', digits);
+        return true;
+      } catch (e) {
+        if (e instanceof HttpError && e.code === 'code_expired') throw e;
+        return false;
+      }
+    }
+    return false;
+  };
   /** Conta pelo nome de usuário ou pelo e-mail. */
   const userByLogin = (login) => {
     const l = login.trim().replace(/^@/, '').toLowerCase();
@@ -139,9 +294,12 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
   router.get('/api/health', () => ({
     ok: true,
     name: 'Papo',
-    version: '1.2.0',
+    version: '1.3.0',
     registration: cfg.allowRegistration,
     passwordReset: !!mailer,
+    email: !!mailer,
+    emailRequired: true,
+    twoFactor: true,
     time: Date.now(),
   }), { auth: false });
 
@@ -152,8 +310,9 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
     const username = str(body.username, 'usuário', { min: 3, max: 32 }).toLowerCase();
     if (!USERNAME_RE.test(username)) throw bad('O usuário deve ter 3 a 32 caracteres: letras minúsculas, números, "_" ou ".".');
     const displayName = str(body.displayName || username, 'nome', { min: 1, max: 32 });
-    const password = str(body.password, 'senha', { min: 6, max: 128, trim: false });
+    const password = newPassword(body.password, username);
     const email = emailOrNull(body.email);
+    if (!email) throw bad('Coloque o seu e-mail: ele protege a conta e serve para recuperar a senha.', 'email_required');
     if (model.userByUsername(username)) throw new HttpError(409, 'Esse nome de usuário já existe.', 'username_taken');
     if (emailTaken(email, null)) throw new HttpError(409, 'Esse e-mail já está em outra conta.', 'email_taken');
     const id = newId();
@@ -163,7 +322,8 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
       id, username, displayName, hash, randomInt(0, 8), Date.now(), email,
     );
     const row = model.userRow(id);
-    return { status: 201, body: { token: signToken(cfg, row), user: selfUser(row) } };
+    const { token, user } = startSession(row, ctx, body);
+    return { status: 201, body: { token, user } };
   }, { auth: false });
 
   router.post('/api/auth/login', async (ctx) => {
@@ -172,14 +332,66 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
     const login = str(body.username, 'usuário', { min: 1, max: 254 });
     const password = str(body.password, 'senha', { min: 1, max: 128, trim: false });
     const row = userByLogin(login);
+    if (row && !passwordFailures.allowed(row.id)) throw accountLocked();
     if (!row || !(await bcrypt.compare(password, row.password_hash))) {
+      if (row) passwordFailures.check(row.id);
       throw new HttpError(401, 'Usuário ou senha incorretos.', 'bad_credentials');
     }
-    return { token: signToken(cfg, row), user: selfUser(row) };
+    passwordFailures.reset(row.id);
+    if (row.two_factor) return secondStep(row);
+    return finishLogin(row, ctx, body);
+  }, { auth: false });
+
+  // Segunda etapa: o código do app autenticador, do e-mail ou um código de recuperação.
+  router.post('/api/auth/2fa', async (ctx) => {
+    limit(ctx);
+    const body = await ctx.json();
+    const row = verifyTicket(cfg, model, body.ticket);
+    if (!row) throw bad('Demorou demais. Digite a senha de novo.', 'ticket_expired');
+    if (!row.two_factor) return finishLogin(row, ctx, body);
+    if (!codeFailures.allowed(row.id)) throw accountLocked();
+    const code = str(body.code, 'código', { min: 1, max: 20 });
+    if (!(await checkSecondFactor(row, code))) {
+      codeFailures.check(row.id);
+      throw bad('Código incorreto. Confira e tente de novo.', 'bad_code');
+    }
+    codeFailures.reset(row.id);
+    return finishLogin(model.userRow(row.id), ctx, body);
+  }, { auth: false });
+
+  // Manda de novo o código por e-mail (verificação em 2 etapas por e-mail).
+  router.post('/api/auth/2fa/resend', async (ctx) => {
+    limit(ctx);
+    const body = await ctx.json();
+    const row = verifyTicket(cfg, model, body.ticket);
+    if (!row) throw bad('Demorou demais. Digite a senha de novo.', 'ticket_expired');
+    if (row.two_factor !== 'email') throw bad('Use o código do app autenticador.');
+    await sendCode(row, 'login', row.email, (code) => loginCodeEmail(row.display_name, code));
+    return { ok: true, email: maskEmail(row.email) };
   }, { auth: false });
 
   // Troca a sessão por uma nova (o app chama ao abrir, para nunca precisar entrar de novo).
-  router.post('/api/auth/refresh', ({ user }) => ({ token: signToken(cfg, user), user: selfUser(user) }));
+  // Sessões antigas (de antes da lista de aparelhos) ganham aqui o seu aparelho.
+  router.post('/api/auth/refresh', async (ctx) => {
+    const { user } = ctx;
+    let body = {};
+    try {
+      body = await ctx.json();
+    } catch {}
+    let sid = user.session_id;
+    if (!sid) sid = model.createSession(user.id, { device: deviceName(body.device), place: ctx.place ?? '' });
+    else if (body.device) db.run('UPDATE sessions SET device = ?, place = ? WHERE id = ?', deviceName(body.device), ctx.place || model.sessionRow(sid)?.place || '', sid);
+    return { token: signToken(cfg, user, sid), user: selfUser(user) };
+  });
+
+  // Sair: desconecta este aparelho.
+  router.post('/api/auth/logout', ({ user }) => {
+    if (user.session_id) {
+      model.deleteSession(user.id, user.session_id);
+      hub.kickSessions(user.id, { sessionId: user.session_id });
+    }
+    return { ok: true };
+  });
 
   // "Esqueci a senha": manda um código de 6 números para o e-mail da conta.
   router.post('/api/auth/forgot', async (ctx) => {
@@ -191,55 +403,33 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
     if (!user.email) {
       throw new HttpError(400, 'Essa conta não tem e-mail cadastrado, então não dá para mandar o código. Peça ajuda para quem cuida do servidor.', 'no_email');
     }
-    if (!mailer) throw new HttpError(503, 'O envio de e-mail ainda não foi configurado neste servidor.', 'email_not_configured');
-
-    const now = Date.now();
-    const prev = db.get('SELECT * FROM password_resets WHERE user_id = ?', user.id);
-    const freshWindow = !prev || now - prev.window_start > 60 * 60 * 1000;
-    const sent = freshWindow ? 0 : prev.sent_count;
-    if (sent >= RESET_MAX_PER_HOUR) throw new HttpError(429, 'Você já pediu muitos códigos. Espere um pouco e tente de novo.', 'rate_limited');
-
-    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    db.run(
-      `INSERT INTO password_resets (user_id, code_hash, expires_at, attempts, sent_count, window_start) VALUES (?, ?, ?, 0, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0,
-         sent_count = excluded.sent_count, window_start = excluded.window_start`,
-      user.id, codeHash(user.id, code), now + RESET_TTL_MS, sent + 1, freshWindow ? now : prev.window_start,
-    );
-    try {
-      await mailer.send({ to: user.email, ...resetEmail(user.display_name, code) });
-    } catch (e) {
-      console.error('Falha ao enviar e-mail:', e?.message ?? e);
-      throw new HttpError(502, 'Não foi possível enviar o e-mail agora. Tente de novo daqui a pouco.', 'email_failed');
-    }
+    await sendCode(user, 'reset', user.email, (code) => resetEmail(user.display_name, code));
     return { ok: true, email: maskEmail(user.email) };
   }, { auth: false });
 
-  // Confere o código do e-mail e troca a senha. Devolve uma sessão nova (já entra no app).
+  // Confere o código do e-mail e troca a senha. Desconecta todos os aparelhos e entra neste.
   router.post('/api/auth/reset', async (ctx) => {
     limit(ctx);
     if (!resetLimiter.check(ctx.ip || 'x')) throw new HttpError(429, 'Muitas tentativas. Espere um minuto.', 'rate_limited');
     const body = await ctx.json();
     const login = str(body.login, 'usuário ou e-mail', { min: 1, max: 254 });
     const code = str(body.code, 'código', { min: 1, max: 12 }).replace(/\D/g, '');
-    const password = str(body.password, 'nova senha', { min: 6, max: 128, trim: false });
     const user = userByLogin(login);
-    const row = user ? db.get('SELECT * FROM password_resets WHERE user_id = ?', user.id) : null;
-    if (!row || row.expires_at < Date.now()) throw bad('Esse código expirou. Peça um novo.', 'code_expired');
-    if (row.attempts >= RESET_MAX_ATTEMPTS) throw bad('Muitas tentativas erradas. Peça um novo código.', 'code_expired');
-    const given = Buffer.from(codeHash(user.id, code));
-    const expected = Buffer.from(row.code_hash);
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      db.run('UPDATE password_resets SET attempts = attempts + 1 WHERE user_id = ?', user.id);
-      throw bad('Código incorreto. Confira o e-mail e tente de novo.', 'bad_code');
-    }
+    if (!user) throw bad('Esse código expirou. Peça um novo.', 'code_expired');
+    const password = newPassword(body.password, user.username);
+    checkCode(user, 'reset', code);
     const hash = await bcrypt.hash(password, 10);
-    db.tx(() => {
-      db.run('UPDATE users SET password_hash = ?, pwd_changed_at = ? WHERE id = ?', hash, Date.now(), user.id);
-      db.run('DELETE FROM password_resets WHERE user_id = ?', user.id);
-    });
+    db.run('UPDATE users SET password_hash = ?, pwd_changed_at = ? WHERE id = ?', hash, Date.now(), user.id);
+    // O código chegou no e-mail: ele é mesmo da pessoa.
+    if (!user.email_verified_at) db.run('UPDATE users SET email_verified_at = ? WHERE id = ?', Date.now(), user.id);
+    model.deleteOtherSessions(user.id, null);
+    hub.kickSessions(user.id, { exceptSessionId: '' });
+    passwordFailures.reset(user.id);
     const fresh = model.userRow(user.id);
-    return { token: signToken(cfg, fresh), user: selfUser(fresh) };
+    // Com a verificação em 2 etapas ligada, ainda pede o código para entrar.
+    if (fresh.two_factor) return secondStep(fresh);
+    const { token, user: me } = startSession(fresh, ctx, body);
+    return { token, user: me };
   }, { auth: false });
 
   // ---------------- conta ----------------
@@ -271,27 +461,165 @@ export function registerRoutes(router, { cfg, db, model, hub, files, mailer = nu
       sets.push('status_pref = ?');
       vals.push(body.statusPref);
     }
+    if ('loginAlerts' in body) {
+      sets.push('login_alerts = ?');
+      vals.push(body.loginAlerts ? 1 : 0);
+    }
+    let passwordOk = false;
+    const confirmPassword = async () => {
+      if (passwordOk) return;
+      await requirePassword(user, body.currentPassword, 'Senha atual incorreta.');
+      passwordOk = true;
+    };
     if ('email' in body) {
       const email = emailOrNull(body.email);
-      if (emailTaken(email, user.id)) throw new HttpError(409, 'Esse e-mail já está em outra conta.', 'email_taken');
-      sets.push('email = ?');
-      vals.push(email);
+      if (!email) throw bad('Coloque um e-mail.', 'email_required');
+      if (email !== (user.email ?? '').toLowerCase()) {
+        // Trocar um e-mail que já existia pede a senha (quem pegou o celular destravado
+        // não consegue roubar a conta trocando o e-mail).
+        if (user.email) await confirmPassword();
+        if (user.two_factor === 'email') {
+          throw bad('Desligue a verificação em 2 etapas por e-mail antes de trocar o e-mail.', 'two_factor_email');
+        }
+        if (emailTaken(email, user.id)) throw new HttpError(409, 'Esse e-mail já está em outra conta.', 'email_taken');
+        sets.push('email = ?', 'email_verified_at = ?');
+        vals.push(email, null);
+      }
     }
     let passwordChanged = false;
     if ('newPassword' in body) {
-      const current = str(body.currentPassword, 'senha atual', { min: 1, max: 128, trim: false });
-      if (!(await bcrypt.compare(current, user.password_hash))) throw bad('Senha atual incorreta.', 'bad_password');
+      await confirmPassword();
       sets.push('password_hash = ?', 'pwd_changed_at = ?');
-      vals.push(await bcrypt.hash(str(body.newPassword, 'nova senha', { min: 6, max: 128, trim: false }), 10), Date.now());
+      vals.push(await bcrypt.hash(newPassword(body.newPassword, user.username), 10), Date.now());
       passwordChanged = true;
     }
     if (sets.length) db.run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, ...vals, user.id);
+    let sid = user.session_id;
+    if (passwordChanged) {
+      // Trocar a senha desconecta os outros aparelhos; este continua (com um token novo).
+      model.deleteOtherSessions(user.id, sid);
+      hub.kickSessions(user.id, { exceptSessionId: sid });
+      if (!sid) sid = model.createSession(user.id, {});
+    }
     const row = model.userRow(user.id);
     pushUser(user.id);
     if ('statusPref' in body) hub.broadcastPresence(user.id);
     hub.send(user.id, 'self.update', selfUser(row));
-    // Trocar a senha encerra as outras sessões; este aparelho recebe uma sessão nova.
-    return passwordChanged ? { ...selfUser(row), token: signToken(cfg, row) } : selfUser(row);
+    return passwordChanged ? { ...selfUser(row), token: signToken(cfg, row, sid) } : selfUser(row);
+  });
+
+  // ---------------- segurança ----------------
+  router.get('/api/me/security', ({ user }) => ({
+    email: user.email ?? null,
+    emailVerified: !!user.email && !!user.email_verified_at,
+    twoFactor: user.two_factor ?? null,
+    backupCodesLeft: backupList(user).length,
+    loginAlerts: !!user.login_alerts,
+    emailConfigured: !!mailer,
+  }));
+
+  // Confirmar o e-mail: manda o código...
+  router.post('/api/me/email/send-code', async ({ user }) => {
+    if (!user.email) throw bad('Cadastre um e-mail primeiro.', 'no_email');
+    if (user.email_verified_at) return { ok: true, alreadyVerified: true };
+    await sendCode(user, 'verify', user.email, (code) => verifyEmail(user.display_name, code));
+    return { ok: true, email: maskEmail(user.email) };
+  });
+
+  // ...e confere.
+  router.post('/api/me/email/verify', async ({ json, user }) => {
+    const body = await json();
+    const code = str(body.code, 'código', { min: 1, max: 12 }).replace(/\D/g, '');
+    if (!user.email) throw bad('Cadastre um e-mail primeiro.', 'no_email');
+    checkCode(user, 'verify', code);
+    db.run('UPDATE users SET email_verified_at = ? WHERE id = ?', Date.now(), user.id);
+    const row = model.userRow(user.id);
+    hub.send(user.id, 'self.update', selfUser(row));
+    return selfUser(row);
+  });
+
+  // Verificação em 2 etapas com app autenticador: 1) gera o segredo (QR code)...
+  router.post('/api/me/2fa/totp/setup', async ({ json, user }) => {
+    const body = await json();
+    await requirePassword(user, body.password);
+    const secret = newTotpSecret();
+    db.run('UPDATE users SET totp_pending = ? WHERE id = ?', await sealSecret(cfg, secret), user.id);
+    return { secret, uri: totpUri(secret, user.username) };
+  });
+
+  // ...2) confere o primeiro código do app e liga.
+  router.post('/api/me/2fa/totp/enable', async ({ json, user }) => {
+    const body = await json();
+    const secret = await openSecret(cfg, user.totp_pending);
+    if (!secret) throw bad('Comece de novo a configuração do app autenticador.', 'no_pending');
+    const step = verifyTotp(secret, body.code, 0);
+    if (step === null) throw bad('Código incorreto. Confira o código que aparece no app e tente de novo.', 'bad_code');
+    const codes = newBackupCodes();
+    db.run(
+      `UPDATE users SET two_factor = 'totp', totp_secret = ?, totp_pending = NULL, totp_last_step = ?, backup_codes = ? WHERE id = ?`,
+      await sealSecret(cfg, secret), step, JSON.stringify(codes.map((c) => backupHash(cfg, user.id, c))), user.id,
+    );
+    return { ...afterSecurityChange(user.id), backupCodes: codes };
+  });
+
+  // Verificação em 2 etapas por e-mail (precisa do e-mail confirmado).
+  router.post('/api/me/2fa/email/enable', async ({ json, user }) => {
+    const body = await json();
+    await requirePassword(user, body.password);
+    if (!user.email || !user.email_verified_at) throw bad('Confirme o seu e-mail primeiro.', 'email_not_verified');
+    if (!mailer) throw new HttpError(503, 'O envio de e-mail ainda não foi configurado neste servidor.', 'email_not_configured');
+    const codes = newBackupCodes();
+    db.run(
+      `UPDATE users SET two_factor = 'email', totp_secret = NULL, totp_pending = NULL, backup_codes = ? WHERE id = ?`,
+      JSON.stringify(codes.map((c) => backupHash(cfg, user.id, c))), user.id,
+    );
+    return { ...afterSecurityChange(user.id), backupCodes: codes };
+  });
+
+  router.post('/api/me/2fa/disable', async ({ json, user }) => {
+    const body = await json();
+    await requirePassword(user, body.password);
+    db.run('UPDATE users SET two_factor = NULL, totp_secret = NULL, totp_pending = NULL, backup_codes = NULL WHERE id = ?', user.id);
+    return afterSecurityChange(user.id);
+  });
+
+  // Novos códigos de recuperação (os antigos param de valer).
+  router.post('/api/me/2fa/backup-codes', async ({ json, user }) => {
+    const body = await json();
+    await requirePassword(user, body.password);
+    if (!user.two_factor) throw bad('Ligue a verificação em 2 etapas primeiro.');
+    const codes = newBackupCodes();
+    db.run('UPDATE users SET backup_codes = ? WHERE id = ?', JSON.stringify(codes.map((c) => backupHash(cfg, user.id, c))), user.id);
+    return { backupCodes: codes };
+  });
+
+  // Aparelhos conectados.
+  router.get('/api/me/sessions', ({ user }) =>
+    model.sessionsOf(user.id).map((s) => ({
+      id: s.id,
+      device: s.device,
+      place: s.place,
+      createdAt: s.created_at,
+      lastSeenAt: s.last_seen_at,
+      current: s.id === user.session_id,
+      online: hub.sessionOnline?.(user.id, s.id) ?? false,
+    })),
+  );
+
+  router.delete('/api/me/sessions/:id', ({ params, user }) => {
+    if (params.id === user.session_id) throw bad('Para desconectar este aparelho, use "Sair".');
+    const r = model.deleteSession(user.id, params.id);
+    if (!r?.changes) throw notFound('Aparelho não encontrado.');
+    hub.kickSessions(user.id, { sessionId: params.id });
+    return { ok: true };
+  });
+
+  router.post('/api/me/sessions/logout-others', ({ user }) => {
+    // Quem ainda usa um token antigo (sem aparelho) ganha o seu agora, para não cair junto.
+    const sid = user.session_id ?? model.createSession(user.id, {});
+    model.deleteOtherSessions(user.id, sid);
+    hub.kickSessions(user.id, { exceptSessionId: sid });
+    return { ok: true, token: signToken(cfg, model.userRow(user.id), sid) };
   });
 
   router.get('/api/users/:id', ({ params }) => {

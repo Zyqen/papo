@@ -105,6 +105,7 @@ export class Hub {
   connect(conn, userRow) {
     const userId = userRow.id;
     conn.userId = userId;
+    conn.sessionId = userRow.session_id ?? null;
     let set = this.sockets.get(userId);
     const firstSocket = !set || set.size === 0;
     if (!set) {
@@ -128,6 +129,28 @@ export class Hub {
       }),
     );
     if (firstSocket) this.broadcastPresence(userId);
+  }
+
+  /**
+   * Fecha as conexões de um aparelho que foi desconectado. [sessionId] = só esse aparelho;
+   * com [exceptSessionId], todos menos ele (ex.: trocou a senha).
+   */
+  kickSessions(userId, { sessionId, exceptSessionId } = {}) {
+    for (const conn of [...(this.sockets.get(userId) ?? [])]) {
+      const hit = sessionId !== undefined ? conn.sessionId === sessionId : conn.sessionId !== exceptSessionId || conn.sessionId === null;
+      if (!hit) continue;
+      try {
+        conn.send(JSON.stringify({ t: 'session.revoked', d: {} }));
+      } catch {}
+      conn.close();
+      this.disconnect(conn);
+    }
+  }
+
+  /** Esse aparelho (sessão) está com o Papo aberto agora? */
+  sessionOnline(userId, sessionId) {
+    for (const conn of this.sockets.get(userId) ?? []) if (conn.sessionId === sessionId) return true;
+    return false;
   }
 
   /** Mensagem (texto) recebida de uma conexão. */

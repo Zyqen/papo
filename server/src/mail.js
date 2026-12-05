@@ -132,3 +132,41 @@ export function resetEmail(displayName, code) {
       `sua senha continua a mesma.\n\n— Papo`,
   };
 }
+
+/** Texto do e-mail para confirmar o endereço. */
+export function verifyEmail(displayName, code) {
+  return {
+    subject: `Confirme seu e-mail no Papo: ${code}`,
+    text:
+      `Oi, ${displayName}!\n\n` +
+      `Para confirmar que este e-mail é seu, digite este código no Papo:\n\n` +
+      `    ${code}\n\n` +
+      `Ele vale por 30 minutos. Se você não pediu, pode ignorar este e-mail.\n\n— Papo`,
+  };
+}
+
+/** Texto do e-mail com o código para entrar (verificação em 2 etapas). */
+export function loginCodeEmail(displayName, code) {
+  return {
+    subject: `Código para entrar no Papo: ${code}`,
+    text:
+      `Oi, ${displayName}!\n\n` +
+      `Alguém (provavelmente você) digitou a sua senha certa no Papo. Para terminar de entrar, use:\n\n` +
+      `    ${code}\n\n` +
+      `Ele vale por 10 minutos. Se NÃO foi você, troque a sua senha agora: alguém sabe ela.\n\n— Papo`,
+  };
+}
+
+/** Aviso de que a conta foi acessada num aparelho novo. */
+export function loginAlertEmail(displayName, { device, place, when }) {
+  const where = [device || 'um aparelho', place].filter(Boolean).join(' — ');
+  return {
+    subject: 'Novo acesso à sua conta do Papo',
+    text:
+      `Oi, ${displayName}!\n\n` +
+      `Sua conta do Papo acabou de ser acessada:\n\n` +
+      `    ${where}\n    ${when}\n\n` +
+      `Se foi você, está tudo certo. Se NÃO foi você: abra o Papo, vá em Configurações → ` +
+      `Segurança, troque a sua senha e toque em "Desconectar todos os outros aparelhos".\n\n— Papo`,
+  };
+}

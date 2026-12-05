@@ -16,7 +16,14 @@ export function publicUser(row) {
 }
 
 export function selfUser(row) {
-  return { ...publicUser(row), statusPref: row.status_pref, createdAt: row.created_at, email: row.email ?? null };
+  return {
+    ...publicUser(row),
+    statusPref: row.status_pref,
+    createdAt: row.created_at,
+    email: row.email ?? null,
+    emailVerified: !!row.email && !!row.email_verified_at,
+    twoFactor: row.two_factor ?? null,
+  };
 }
 
 export class Model {
@@ -34,6 +41,34 @@ export class Model {
   userByUsername(username) {
     return this.db.get('SELECT * FROM users WHERE username = ?', username);
   }
+  // ---------- aparelhos (sessões) ----------
+  createSession(userId, { device = '', place = '' } = {}) {
+    const id = newId();
+    const now = Date.now();
+    this.db.run(
+      'INSERT INTO sessions (id, user_id, device, place, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)',
+      id, userId, device, place, now, now,
+    );
+    return id;
+  }
+  sessionRow(id) {
+    return this.db.get('SELECT * FROM sessions WHERE id = ?', id);
+  }
+  touchSession(id, now = Date.now()) {
+    this.db.run('UPDATE sessions SET last_seen_at = ? WHERE id = ?', now, id);
+  }
+  sessionsOf(userId) {
+    return this.db.all('SELECT * FROM sessions WHERE user_id = ? ORDER BY last_seen_at DESC', userId);
+  }
+  deleteSession(userId, id) {
+    return this.db.run('DELETE FROM sessions WHERE id = ? AND user_id = ?', id, userId);
+  }
+  /** Apaga todas as sessões do usuário menos [keepId] (e derruba os tokens antigos, sem aparelho). */
+  deleteOtherSessions(userId, keepId = null) {
+    this.db.run('DELETE FROM sessions WHERE user_id = ? AND id IS NOT ?', userId, keepId);
+    this.db.run('UPDATE users SET sessions_epoch = ? WHERE id = ?', Date.now(), userId);
+  }
+
   publicUserById(id) {
     return publicUser(this.db.get(`SELECT ${USER_COLS} FROM users u WHERE u.id = ?`, id));
   }

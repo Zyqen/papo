@@ -54,6 +54,7 @@ export function loadConfig(overrides = {}) {
     jwtSecret: env('JWT_SECRET', secrets.jwtSecret),
     maxUploadBytes: Number(env('MAX_UPLOAD_MB', 50)) * 1024 * 1024,
     allowRegistration: env('ALLOW_REGISTRATION', 'true') !== 'false',
+    authPerMinute: Number(env('AUTH_PER_MINUTE', 30)) || 30, // tentativas de entrar/cadastrar por IP, por minuto
     livekit: {
       apiKey: env('LIVEKIT_API_KEY', secrets.livekitKey),
       apiSecret: env('LIVEKIT_API_SECRET', secrets.livekitSecret),
