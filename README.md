@@ -3,6 +3,8 @@
 Aplicativo próprio de **chamadas de voz, vídeo, compartilhamento de tela e chat** para você e seus amigos.
 Funciona como app nativo (não é site) no **Windows, Android, iPhone e Mac**.
 
+**⬇️ Baixar o Papo:** [página de downloads](https://github.com/Zyqen/papo/releases/latest). No PC, use o `Papo-Instalador-Windows.exe`; no celular Android, o `Papo-Android.apk`. Depois é só criar a conta.
+
 ## O que tem
 
 - **Contas** (nome de usuário + senha) e **amigos**: adicionar, aceitar, recusar e ver quem está online.

@@ -3,7 +3,8 @@
 #   Actions → (execução) → Artifacts.
 # - iPhone e Mac usam máquinas Mac, que gastam 10x mais minutos em repositórios privados.
 #   Por isso só são gerados ao criar uma tag (v1.0.0...) ou em Actions → Gerar Papo → Run workflow.
-# - Ao criar uma tag v1.0.0, v1.0.1...: publica tudo numa Release (página de downloads).
+# - Ao criar uma tag v1.0.0, v1.0.1...: publica tudo numa Release (página de downloads):
+#   https://github.com/Zyqen/papo/releases/latest
 #
 # Opcional (Settings → Secrets and variables → Actions):
 #   Variables: PAPO_SERVER = endereço do seu servidor (já vem preenchido no app)
@@ -182,10 +183,12 @@ jobs:
           name: Papo-iPhone
           path: dist/Papo-iPhone-sem-assinatura.ipa
 
+  # A página de downloads sai assim que Windows e Android ficam prontos; os arquivos do
+  # iPhone e do Mac (que demoram mais) entram depois, no job seguinte.
   publicar:
     name: Publicar Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [servidor-windows, android, windows, macos, ios]
+    needs: [servidor-windows, android, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -198,3 +201,27 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+          body: |
+            ## Como instalar o Papo
+            - **PC com Windows:** baixe o **Papo-Instalador-Windows.exe** (lá embaixo, em *Assets*) e abra.
+            - **Celular Android:** no celular, baixe o **Papo-Android.apk** e abra. Se pedir, permita instalar apps desta fonte.
+
+            Depois é só **criar a sua conta** (ou entrar) e chamar os amigos. 💬
+
+  publicar-apple:
+    name: Publicar iPhone e Mac na Release
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.publicar.result == 'success' }}
+    needs: [publicar, macos, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Papo-{macOS,iPhone}
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: false

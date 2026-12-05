@@ -14,7 +14,7 @@ import '../theme.dart';
 import 'common.dart';
 import 'image_utils.dart';
 
-const appVersion = '1.0.0';
+const appVersion = '1.1.0';
 
 const _sections = <(IconData, String)>[
   (Icons.person_rounded, 'Minha conta'),
