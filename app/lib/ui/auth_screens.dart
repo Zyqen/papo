@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../config.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import 'common.dart';
@@ -57,8 +58,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
   @override
   void initState() {
     super.initState();
-    const preset = String.fromEnvironment('PAPO_SERVER');
-    ctrl.text = context.read<AppState>().settings.serverUrl ?? preset;
+    final saved = context.read<AppState>().settings.serverUrl;
+    ctrl.text = saved != null && saved.isNotEmpty ? saved : defaultServerUrl;
   }
 
   Future<void> _go() async {

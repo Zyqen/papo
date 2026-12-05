@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../config.dart';
 import '../models.dart';
 import '../services/api.dart';
 import '../services/realtime.dart';
@@ -91,13 +92,19 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Inicialização / sessão
   // ---------------------------------------------------------------------------
-  String? get serverUrl => settings.serverUrl;
+  /// Endereço do servidor em uso. Sem nada salvo, é o servidor que já vem no app
+  /// (config.dart). null = a pessoa pediu para escolher outro (tela "Bem-vindo").
+  String? get serverUrl {
+    final saved = settings.serverUrl;
+    if (saved == null) return defaultServerUrl.isEmpty ? null : normalizeServerUrl(defaultServerUrl);
+    return saved.isEmpty ? null : saved;
+  }
   bool get loggedIn => me != null;
 
   Future<void> init() async {
     booting = true;
     notifyListeners();
-    final url = settings.serverUrl;
+    final url = serverUrl;
     final token = settings.token;
     if (url != null && token != null) {
       api = Api(url, token: token);
@@ -132,9 +139,10 @@ class AppState extends ChangeNotifier {
     return info;
   }
 
+  /// Abre a tela para digitar outro endereço de servidor.
   void forgetServer() {
     logout();
-    settings.serverUrl = null;
+    settings.serverUrl = '';
     api = null;
     notifyListeners();
   }

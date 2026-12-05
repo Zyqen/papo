@@ -108,7 +108,7 @@ Os instaladores são gerados automaticamente pelo **GitHub Actions** (de graça)
 | `Papo-macOS` → `Papo-macOS.zip` | Mac (clique com o botão direito → Abrir na 1ª vez) |
 | `Papo-Servidor-Windows` | O servidor para PC Windows (Opção A) |
 
-**Dica:** em *Settings → Secrets and variables → Actions → Variables*, crie a variável `PAPO_SERVER` com o endereço do seu servidor. Assim o app já vem com ele preenchido.
+**O app já vem com o servidor configurado** (o endereço fica em [`app/lib/config.dart`](app/lib/config.dart)): quem instala só cria a conta ou entra. Para outro grupo, troque o endereço nesse arquivo ou crie a variável `PAPO_SERVER` em *Settings → Secrets and variables → Actions → Variables*. No app, *Trocar servidor* continua disponível.
 
 **Página de downloads:** crie uma *tag* como `v1.0.0` (em *Releases → Draft a new release*). Os arquivos aparecem numa página fácil de compartilhar com os amigos.
 
