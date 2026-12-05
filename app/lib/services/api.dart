@@ -30,6 +30,16 @@ String normalizeServerUrl(String input) {
   return s;
 }
 
+/// Endereço que só funciona dentro de casa (o PC da pessoa ou a rede Wi-Fi).
+bool isHomeNetworkServerUrl(String url) {
+  final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+  if (host == 'localhost' || host == '::1' || host == '0.0.0.0' || host.endsWith('.local')) return true;
+  final ip = RegExp(r'^(\d+)\.(\d+)\.\d+\.\d+$').firstMatch(host);
+  if (ip == null) return false;
+  final a = int.parse(ip.group(1)!), b = int.parse(ip.group(2)!);
+  return a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31) || (a == 169 && b == 254);
+}
+
 /// Limite de tamanho de arquivo do servidor (MAX_UPLOAD_MB, padrão 50).
 const maxUploadBytes = 50 * 1024 * 1024;
 

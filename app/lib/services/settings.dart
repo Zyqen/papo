@@ -12,6 +12,10 @@ class AppSettings extends ChangeNotifier {
   String? get serverUrl => _p.getString('serverUrl');
   set serverUrl(String? v) => _set('serverUrl', v);
 
+  /// Já passou para o servidor que vem no app (feito uma vez só).
+  bool get movedToBuiltInServer => _p.getBool('movedToBuiltInServer') ?? false;
+  set movedToBuiltInServer(bool v) => _set('movedToBuiltInServer', v);
+
   String? get token => _p.getString('token');
   set token(String? v) => _set('token', v);
 

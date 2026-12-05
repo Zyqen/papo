@@ -101,9 +101,23 @@ class AppState extends ChangeNotifier {
   }
   bool get loggedIn => me != null;
 
+  /// Quem usava o servidor no PC de casa (versões até 1.1.0) passa sozinho
+  /// para o servidor que vem no app. Acontece uma vez só: se depois a pessoa
+  /// escolher outro endereço em "Trocar servidor", ele fica valendo.
+  void moveToBuiltInServer() {
+    if (defaultServerUrl.isEmpty || settings.movedToBuiltInServer) return;
+    final saved = settings.serverUrl;
+    if (saved != null && (saved.isEmpty || isHomeNetworkServerUrl(saved))) {
+      settings.serverUrl = null;
+      settings.token = null; // a conta do servidor antigo não vale no novo
+    }
+    settings.movedToBuiltInServer = true;
+  }
+
   Future<void> init() async {
     booting = true;
     notifyListeners();
+    moveToBuiltInServer();
     final url = serverUrl;
     final token = settings.token;
     if (url != null && token != null) {
