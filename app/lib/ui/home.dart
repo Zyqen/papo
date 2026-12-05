@@ -25,12 +25,13 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool showMembers = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Quem ainda não tem e-mail na conta recebe um convite (uma vez) para cadastrar.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
@@ -47,8 +48,15 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _updateTimer?.cancel();
     super.dispose();
+  }
+
+  // No celular o app quase nunca é fechado de verdade: ao voltar para ele, procura de novo.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) checkForUpdate(context);
   }
 
   @override
@@ -75,6 +83,7 @@ class _HomeShellState extends State<HomeShell> {
     return Scaffold(
       body: Column(children: [
         const _ConnectionBanner(),
+        const UpdateBanner(),
         Expanded(
           child: Row(children: [
             const ServerRail(),
@@ -132,6 +141,7 @@ class _HomeShellState extends State<HomeShell> {
             bottom: false,
             child: Column(children: [
               const _ConnectionBanner(),
+              const UpdateBanner(),
               Expanded(
                 child: Row(children: [
                   const ServerRail(),
