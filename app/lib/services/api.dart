@@ -48,6 +48,10 @@ class Api {
   String? token;
   final http.Client _client = http.Client();
 
+  /// Chamado quando o servidor diz que a sessão deste aparelho não vale mais
+  /// (desconectado em outro aparelho, senha trocada...).
+  void Function()? onUnauthorized;
+
   Api(this.baseUrl, {this.token});
 
   Uri uri(String path, [Map<String, String>? query]) => Uri.parse('$baseUrl$path').replace(queryParameters: query);
@@ -60,7 +64,7 @@ class Api {
         'Content-Type': 'application/json',
       };
 
-  Future<dynamic> _handle(http.Response res) async {
+  Future<dynamic> _handle(http.Response res, {bool authed = false}) async {
     dynamic data;
     if (res.body.isNotEmpty) {
       try {
@@ -71,6 +75,8 @@ class Api {
     }
     if (res.statusCode >= 200 && res.statusCode < 300) return data;
     final err = data is Map ? data['error'] : null;
+    final code = err is Map ? err['code'] as String? : null;
+    if (res.statusCode == 401 && authed && code == 'unauthorized') onUnauthorized?.call();
     throw ApiException(
       res.statusCode,
       err is Map ? (err['message'] ?? 'Erro ${res.statusCode}').toString() : 'Erro ${res.statusCode} no servidor.',
@@ -79,9 +85,10 @@ class Api {
   }
 
   Future<dynamic> _send(Future<http.Response> Function() fn) async {
+    final authed = token != null;
     try {
       final res = await fn().timeout(const Duration(seconds: 20));
-      return await _handle(res);
+      return await _handle(res, authed: authed);
     } on ApiException {
       rethrow;
     } catch (e) {

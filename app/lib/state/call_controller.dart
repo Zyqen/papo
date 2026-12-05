@@ -64,6 +64,7 @@ class CallController extends ChangeNotifier {
   CallController(this.app, this.settings) {
     app.onCallEvent = _onServerEvent;
     app.onRealtimeReady = _announce;
+    app.onSignedOut = () => leave(silent: true);
     muted = settings.selfMuted;
     deafened = settings.selfDeafened;
   }

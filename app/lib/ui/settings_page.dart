@@ -8,26 +8,38 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../config.dart';
+import '../models.dart';
 import '../services/settings.dart';
 import '../services/updater.dart';
 import '../state/app_state.dart';
 import '../state/call_controller.dart';
 import '../theme.dart';
-import 'auth_screens.dart';
 import 'common.dart';
 import 'image_utils.dart';
+import 'security_settings.dart';
+import 'settings_widgets.dart';
 import 'update_prompt.dart';
 
 
 const _sections = <(IconData, String)>[
   (Icons.person_rounded, 'Minha conta'),
+  (Icons.shield_rounded, 'Segurança'),
   (Icons.graphic_eq_rounded, 'Voz e vídeo'),
   (Icons.tune_rounded, 'Aplicativo'),
 ];
 
+/// Seções das configurações (para abrir direto numa delas).
+abstract final class SettingsSection {
+  static const account = 0;
+  static const security = 1;
+  static const voice = 2;
+  static const app = 3;
+}
+
 Widget _sectionBody(int i) => switch (i) {
-      0 => const ProfileSettings(),
-      1 => const VoiceVideoSettings(),
+      SettingsSection.account => const ProfileSettings(),
+      SettingsSection.security => const SecuritySettings(),
+      SettingsSection.voice => const VoiceVideoSettings(),
       _ => const AppPrefsSettings(),
     };
 
@@ -44,6 +56,8 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   late int section = widget.initial;
+
+  void select(int i) => setState(() => section = i);
 
   @override
   Widget build(BuildContext context) {
@@ -106,54 +120,6 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
-}
-
-// ---------------------------------------------------------------------------
-// Blocos reutilizáveis
-// ---------------------------------------------------------------------------
-class _Card extends StatelessWidget {
-  final String title;
-  final String? subtitle;
-  final List<Widget> children;
-  const _Card({required this.title, this.subtitle, required this.children});
-  @override
-  Widget build(BuildContext context) => Container(
-        margin: const EdgeInsets.only(bottom: 16),
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(color: P.bg1, borderRadius: BorderRadius.circular(14), border: Border.all(color: P.border)),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-          if (subtitle != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text(subtitle!, style: const TextStyle(color: P.textMuted, fontSize: 13))),
-          const SizedBox(height: 12),
-          ...children,
-        ]),
-      );
-}
-
-class _Label extends StatelessWidget {
-  final String text;
-  const _Label(this.text);
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 10, bottom: 6),
-        child: Text(text.toUpperCase(), style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: P.textMuted, letterSpacing: 0.5)),
-      );
-}
-
-class _Switch extends StatelessWidget {
-  final String title;
-  final String? subtitle;
-  final bool value;
-  final ValueChanged<bool>? onChanged;
-  const _Switch({required this.title, this.subtitle, required this.value, this.onChanged});
-  @override
-  Widget build(BuildContext context) => SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
-        subtitle: subtitle == null ? null : Text(subtitle!, style: const TextStyle(color: P.textFaint, fontSize: 12.5)),
-        value: value,
-        onChanged: onChanged,
-      );
 }
 
 class _Select<T> extends StatelessWidget {
@@ -220,28 +186,6 @@ class _ProfileSettingsState extends State<ProfileSettings> {
     if (mounted) setState(() => uploading = false);
   }
 
-  Future<void> _changePassword() async {
-    final cur = TextEditingController();
-    final next = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Trocar senha'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: cur, obscureText: true, decoration: const InputDecoration(labelText: 'Senha atual')),
-          const SizedBox(height: 12),
-          TextField(controller: next, obscureText: true, decoration: const InputDecoration(labelText: 'Nova senha (mínimo 6)')),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar', style: TextStyle(color: P.textMuted))),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Trocar')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    await runWithToast(context, () => app.updateProfile({'currentPassword': cur.text, 'newPassword': next.text}), success: 'Senha alterada!');
-  }
-
   @override
   Widget build(BuildContext context) {
     final me = context.watch<AppState>().me;
@@ -298,12 +242,12 @@ class _ProfileSettingsState extends State<ProfileSettings> {
           ),
         ]),
       ),
-      _Card(title: 'Perfil', children: [
-        const _Label('Nome de exibição'),
+      SettingsCard(title: 'Perfil', children: [
+        const SettingsLabel('Nome de exibição'),
         TextField(controller: name, maxLength: 32, decoration: const InputDecoration(counterText: ''), onChanged: (_) => setState(() {})),
-        const _Label('Sobre mim'),
+        const SettingsLabel('Sobre mim'),
         TextField(controller: about, maxLength: 190, maxLines: 3, minLines: 2, decoration: const InputDecoration(hintText: 'Conte algo sobre você'), onChanged: (_) => setState(() {})),
-        const _Label('Cor do perfil'),
+        const SettingsLabel('Cor do perfil'),
         Wrap(spacing: 10, runSpacing: 10, children: [
           for (var i = 0; i < P.accents.length; i++)
             GestureDetector(
@@ -326,7 +270,7 @@ class _ProfileSettingsState extends State<ProfileSettings> {
           child: FilledButton(onPressed: dirty && !saving ? _save : null, child: Text(saving ? 'Salvando...' : 'Salvar alterações')),
         ),
       ]),
-      _Card(title: 'Status', subtitle: 'Como seus amigos te veem.', children: [
+      SettingsCard(title: 'Status', subtitle: 'Como seus amigos te veem.', children: [
         for (final s in const ['online', 'idle', 'dnd', 'invisible'])
           RadioListTile<String>(
             contentPadding: EdgeInsets.zero,
@@ -351,35 +295,66 @@ class _ProfileSettingsState extends State<ProfileSettings> {
             ),
           ),
       ]),
-      _Card(title: 'Segurança', children: [
-        Row(children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('E-mail', style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 2),
-              Text(
-                me.email ?? 'Nenhum. Cadastre para poder recuperar a senha.',
-                style: TextStyle(color: me.email == null ? P.yellow : P.textMuted, fontSize: 12.5),
-              ),
-            ]),
-          ),
-          OutlinedButton(onPressed: () => editEmailDialog(context), child: Text(me.email == null ? 'Cadastrar' : 'Trocar')),
-        ]),
-        const SizedBox(height: 14),
-        Row(children: [
-          const Expanded(child: Text('Senha', style: TextStyle(fontWeight: FontWeight.w600))),
-          OutlinedButton(onPressed: _changePassword, child: const Text('Trocar senha')),
-        ]),
-      ]),
+      _SecurityShortcut(me: me),
       const _LogoutCard(),
     ]);
+  }
+}
+
+/// Atalho em "Minha conta" para a seção Segurança (mostra o que falta proteger).
+class _SecurityShortcut extends StatelessWidget {
+  final SelfUser me;
+  const _SecurityShortcut({required this.me});
+  @override
+  Widget build(BuildContext context) {
+    final ok = me.emailVerified && me.twoFactor != null;
+    final text = me.email == null
+        ? 'Cadastre um e-mail para proteger a sua conta.'
+        : (!me.emailVerified
+            ? 'Confirme o seu e-mail.'
+            : (me.twoFactor == null ? 'Ligue a verificação em 2 etapas.' : 'E-mail confirmado e verificação em 2 etapas ligada.'));
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      child: Material(
+        color: P.bg1,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () {
+            if (isWide(context)) {
+              context.findAncestorStateOfType<_SettingsPageState>()?.select(SettingsSection.security);
+            } else {
+              Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => Scaffold(appBar: AppBar(title: const Text('Segurança')), body: const SecuritySettings()),
+              ));
+            }
+          },
+          child: Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: P.border)),
+            child: Row(children: [
+              Icon(ok ? Icons.verified_user_rounded : Icons.shield_outlined, color: ok ? P.green : P.yellow),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('Segurança, senha e aparelhos', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 2),
+                  Text(text, style: TextStyle(color: ok ? P.textMuted : P.yellow, fontSize: 12.5)),
+                ]),
+              ),
+              const Icon(Icons.chevron_right_rounded, color: P.textFaint),
+            ]),
+          ),
+        ),
+      ),
+    );
   }
 }
 
 class _LogoutCard extends StatelessWidget {
   const _LogoutCard();
   @override
-  Widget build(BuildContext context) => _Card(title: 'Sessão', children: [
+  Widget build(BuildContext context) => SettingsCard(title: 'Sessão', children: [
         Row(children: [
           const Expanded(child: Text('Sair desta conta neste aparelho.', style: TextStyle(color: P.textMuted))),
           FilledButton.icon(
@@ -484,16 +459,16 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
     final body = ListView(padding: EdgeInsets.fromLTRB(20, widget.inDialog ? 8 : 24, 20, 40), children: [
       if (isWide(context) && !widget.inDialog)
         const Padding(padding: EdgeInsets.only(bottom: 16), child: Text('Voz e vídeo', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
-      _Card(title: 'Microfone', children: [
+      SettingsCard(title: 'Microfone', children: [
         if (inputs.isNotEmpty && desktop) ...[
-          const _Label('Dispositivo de entrada'),
+          const SettingsLabel('Dispositivo de entrada'),
           _Select<String>(
             value: s.audioInputId,
             items: [for (var i = 0; i < inputs.length; i++) (inputs[i].deviceId, _name(inputs[i], 'Microfone', i))],
             onChanged: (id) => call.setInputDevice(inputs.firstWhere((d) => d.deviceId == id)),
           ),
         ],
-        const _Label('Modo do microfone'),
+        const SettingsLabel('Modo do microfone'),
         SegmentedButton<String>(
           segments: const [
             ButtonSegment(value: 'voice', icon: Icon(Icons.record_voice_over_rounded), label: Text('Voz')),
@@ -513,7 +488,7 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
           style: const TextStyle(color: P.textFaint, fontSize: 12.5),
         ),
         const SizedBox(height: 4),
-        _Switch(
+        SettingsSwitch(
           title: 'Supressão de ruído',
           subtitle: 'Remove barulho de fundo (ventilador, teclado, rua).',
           value: s.noiseSuppression && !music,
@@ -524,7 +499,7 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
                   micChanged();
                 },
         ),
-        _Switch(
+        SettingsSwitch(
           title: 'Cancelamento de eco',
           subtitle: 'Evita que os outros escutem a própria voz voltando.',
           value: s.echoCancellation && !music,
@@ -535,7 +510,7 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
                   micChanged();
                 },
         ),
-        _Switch(
+        SettingsSwitch(
           title: 'Ganho automático',
           subtitle: 'Ajusta o volume do microfone sozinho.',
           value: s.autoGain && !music,
@@ -548,23 +523,23 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
         ),
       ]),
       if (outputs.isNotEmpty && desktop)
-        _Card(title: 'Saída de áudio', children: [
+        SettingsCard(title: 'Saída de áudio', children: [
           _Select<String>(
             value: s.audioOutputId,
             items: [for (var i = 0; i < outputs.length; i++) (outputs[i].deviceId, _name(outputs[i], 'Alto-falante', i))],
             onChanged: (id) => call.setOutputDevice(outputs.firstWhere((d) => d.deviceId == id)),
           ),
         ]),
-      _Card(title: 'Câmera', children: [
+      SettingsCard(title: 'Câmera', children: [
         if (cams.length > 1 && desktop) ...[
-          const _Label('Dispositivo'),
+          const SettingsLabel('Dispositivo'),
           _Select<String>(
             value: s.videoInputId,
             items: [for (var i = 0; i < cams.length; i++) (cams[i].deviceId, _name(cams[i], 'Câmera', i))],
             onChanged: (id) => call.setVideoDevice(cams.firstWhere((d) => d.deviceId == id)),
           ),
         ],
-        const _Label('Qualidade da câmera'),
+        const SettingsLabel('Qualidade da câmera'),
         _Select<int>(
           value: s.cameraQuality,
           items: const [(360, '360p (economiza internet)'), (540, '540p'), (720, '720p HD (recomendado)'), (1080, '1080p Full HD')],
@@ -588,8 +563,8 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
           ),
         ),
       ]),
-      _Card(title: 'Compartilhamento de tela', children: [
-        const _Label('Resolução e fluidez'),
+      SettingsCard(title: 'Compartilhamento de tela', children: [
+        const SettingsLabel('Resolução e fluidez'),
         _Select<String>(
           value: s.screenQuality,
           items: [for (final p in screenPresets) (p.id, p.label)],
@@ -601,7 +576,7 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
           style: TextStyle(color: P.textFaint, fontSize: 12.5),
         ),
         if (kIsWeb || lkPlatformIs(PlatformType.windows) || lkPlatformIs(PlatformType.android))
-          _Switch(
+          SettingsSwitch(
             title: 'Transmitir o som junto com a tela',
             subtitle: kIsWeb
                 ? 'O navegador pergunta se quer incluir o som da aba ou do sistema.'
@@ -621,7 +596,7 @@ class _VoiceVideoSettingsState extends State<VoiceVideoSettings> {
               style: TextStyle(color: P.textFaint, fontSize: 12.5),
             ),
           ),
-        const _Label('Codec de vídeo'),
+        const SettingsLabel('Codec de vídeo'),
         _Select<String>(
           value: s.videoCodec,
           items: const [
@@ -659,15 +634,15 @@ class AppPrefsSettings extends StatelessWidget {
     final s = context.watch<AppSettings>();
     return ListView(padding: const EdgeInsets.fromLTRB(20, 24, 20, 40), children: [
       if (isWide(context)) const Padding(padding: EdgeInsets.only(bottom: 16), child: Text('Aplicativo', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
-      _Card(title: 'Sons', children: [
-        _Switch(
+      SettingsCard(title: 'Sons', children: [
+        SettingsSwitch(
           title: 'Sons do app',
           subtitle: 'Mensagens novas, entrar/sair da chamada, microfone. (No modo "Não perturbe" ficam mudos.)',
           value: s.sounds,
           onChanged: (v) => s.sounds = v,
         ),
       ]),
-      _Card(title: 'Sobre o Papo', children: [
+      SettingsCard(title: 'Sobre o Papo', children: [
         Row(children: [
           const Expanded(child: Text('Versão $appVersion', style: TextStyle(color: P.textMuted))),
           if (Updater.supported) OutlinedButton(onPressed: () => checkForUpdate(context, manual: true), child: const Text('Procurar atualização')),
@@ -677,80 +652,4 @@ class AppPrefsSettings extends StatelessWidget {
       ]),
     ]);
   }
-}
-
-/// Janela para cadastrar ou trocar o e-mail da conta. Devolve true se salvou.
-Future<bool> editEmailDialog(BuildContext context, {bool firstTime = false}) async {
-  final app = context.read<AppState>();
-  final ctrl = TextEditingController(text: app.me?.email ?? '');
-  String? error;
-  var busy = false;
-  final saved = await showDialog<bool>(
-    context: context,
-    barrierDismissible: !firstTime,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setState) {
-        Future<void> save() async {
-          if (!looksLikeEmail(ctrl.text)) {
-            setState(() => error = 'Digite um e-mail válido.');
-            return;
-          }
-          setState(() {
-            busy = true;
-            error = null;
-          });
-          try {
-            await app.updateProfile({'email': ctrl.text.trim()});
-            if (ctx.mounted) Navigator.pop(ctx, true);
-          } catch (e) {
-            setState(() {
-              busy = false;
-              error = errorText(e);
-            });
-          }
-        }
-
-        return AlertDialog(
-          title: Text(firstTime ? 'Cadastre seu e-mail' : 'Seu e-mail'),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text(
-              'Se um dia você esquecer a senha, o Papo manda um código para esse e-mail. Ninguém mais vê ele.',
-              style: TextStyle(color: P.textMuted),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              autocorrect: false,
-              keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(hintText: 'ex.: joao@gmail.com', prefixIcon: Icon(Icons.mail_outline_rounded, color: P.textFaint)),
-              onSubmitted: (_) => save(),
-            ),
-            if (error != null) ...[
-              const SizedBox(height: 10),
-              Text(error!, style: const TextStyle(color: P.red, fontSize: 13)),
-            ],
-          ]),
-          actions: [
-            TextButton(
-              onPressed: busy ? null : () => Navigator.pop(ctx, false),
-              child: Text(firstTime ? 'Agora não' : 'Cancelar', style: const TextStyle(color: P.textMuted)),
-            ),
-            FilledButton(onPressed: busy ? null : save, child: Text(busy ? 'Salvando...' : 'Salvar')),
-          ],
-        );
-      },
-    ),
-  );
-  if (saved == true && context.mounted) toast(context, 'E-mail salvo!');
-  return saved == true;
-}
-
-/// Pergunta uma vez (por conta) se a pessoa quer cadastrar o e-mail.
-Future<void> maybeAskForEmail(BuildContext context) async {
-  final app = context.read<AppState>();
-  final me = app.me;
-  if (me == null || me.email != null || app.settings.askedEmail(me.id)) return;
-  app.settings.setAskedEmail(me.id);
-  await editEmailDialog(context, firstTime: true);
 }

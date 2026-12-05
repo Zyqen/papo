@@ -40,6 +40,12 @@ class SelfUser extends User {
 
   /// E-mail para recuperar a senha (só o dono vê). null = sem e-mail.
   final String? email;
+
+  /// O e-mail já foi confirmado com o código?
+  final bool emailVerified;
+
+  /// Verificação em 2 etapas: null (desligada), 'totp' (app autenticador) ou 'email'.
+  final String? twoFactor;
   const SelfUser({
     required super.id,
     required super.username,
@@ -49,6 +55,8 @@ class SelfUser extends User {
     super.about,
     this.statusPref = 'online',
     this.email,
+    this.emailVerified = false,
+    this.twoFactor,
   });
 
   factory SelfUser.fromJson(Map<String, dynamic> j) {
@@ -62,8 +70,94 @@ class SelfUser extends User {
       about: u.about,
       statusPref: (j['statusPref'] ?? 'online') as String,
       email: j['email'] as String?,
+      emailVerified: j['emailVerified'] == true,
+      twoFactor: j['twoFactor'] as String?,
     );
   }
+}
+
+/// Senha certa, mas a conta tem verificação em 2 etapas: falta o código.
+class TwoFactorChallenge {
+  /// 'totp' (app autenticador) ou 'email'.
+  final String method;
+
+  /// "Bilhete" que vale 10 minutos para mandar o código.
+  final String ticket;
+
+  /// E-mail (escondido) para onde o código foi, no método 'email'.
+  final String? email;
+
+  /// O e-mail com o código não pôde ser enviado agora (o motivo).
+  final String? emailError;
+  const TwoFactorChallenge({required this.method, required this.ticket, this.email, this.emailError});
+
+  static TwoFactorChallenge? fromResponse(Map<String, dynamic> res) {
+    final t = res['twoFactor'];
+    if (t is! Map) return null;
+    return TwoFactorChallenge(
+      method: (t['method'] ?? 'totp') as String,
+      ticket: t['ticket'] as String,
+      email: t['email'] as String?,
+      emailError: t['emailError'] as String?,
+    );
+  }
+}
+
+/// Como está a segurança da conta (tela Segurança).
+class SecurityInfo {
+  final String? email;
+  final bool emailVerified;
+  final String? twoFactor;
+  final int backupCodesLeft;
+  final bool loginAlerts;
+
+  /// O servidor consegue mandar e-mails?
+  final bool emailConfigured;
+  const SecurityInfo({
+    this.email,
+    this.emailVerified = false,
+    this.twoFactor,
+    this.backupCodesLeft = 0,
+    this.loginAlerts = true,
+    this.emailConfigured = false,
+  });
+  factory SecurityInfo.fromJson(Map<String, dynamic> j) => SecurityInfo(
+        email: j['email'] as String?,
+        emailVerified: j['emailVerified'] == true,
+        twoFactor: j['twoFactor'] as String?,
+        backupCodesLeft: (j['backupCodesLeft'] as num?)?.toInt() ?? 0,
+        loginAlerts: j['loginAlerts'] != false,
+        emailConfigured: j['emailConfigured'] == true,
+      );
+}
+
+/// Um aparelho com a conta aberta.
+class DeviceSession {
+  final String id;
+  final String device;
+  final String place;
+  final DateTime createdAt;
+  final DateTime lastSeenAt;
+  final bool current;
+  final bool online;
+  const DeviceSession({
+    required this.id,
+    required this.device,
+    required this.place,
+    required this.createdAt,
+    required this.lastSeenAt,
+    this.current = false,
+    this.online = false,
+  });
+  factory DeviceSession.fromJson(Map<String, dynamic> j) => DeviceSession(
+        id: j['id'] as String,
+        device: (j['device'] ?? '') as String,
+        place: (j['place'] ?? '') as String,
+        createdAt: DateTime.fromMillisecondsSinceEpoch((j['createdAt'] as num?)?.toInt() ?? 0),
+        lastSeenAt: DateTime.fromMillisecondsSinceEpoch((j['lastSeenAt'] as num?)?.toInt() ?? 0),
+        current: j['current'] == true,
+        online: j['online'] == true,
+      );
 }
 
 class Friend {

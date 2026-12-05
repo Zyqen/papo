@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../config.dart';
 import '../models.dart';
 import '../services/api.dart';
+import '../services/device_name.dart';
 import '../services/realtime.dart';
 import '../services/settings.dart';
 import '../services/sounds.dart';
@@ -65,6 +66,12 @@ class AppState extends ChangeNotifier {
   bool realtimeConnected = false;
   String? bootError;
 
+  /// Por que a conta saiu sozinha (mostrado na tela de entrar). null = saiu porque quis.
+  String? signedOutReason;
+
+  /// Avisado quando a conta sai deste aparelho (para encerrar a chamada).
+  VoidCallback? onSignedOut;
+
   final Map<String, Friend> friends = {};
   final Map<String, String> presences = {};
   final Map<String, Channel> dms = {};
@@ -121,7 +128,7 @@ class AppState extends ChangeNotifier {
     final url = serverUrl;
     final token = settings.token;
     if (url != null && token != null) {
-      api = Api(url, token: token);
+      api = _newApi(url, token: token);
       try {
         await _bootstrap();
         unawaited(_refreshSession());
@@ -135,7 +142,7 @@ class AppState extends ChangeNotifier {
         }
       }
     } else if (url != null) {
-      api = Api(url);
+      api = _newApi(url);
     }
     booting = false;
     notifyListeners();
@@ -149,7 +156,7 @@ class AppState extends ChangeNotifier {
     final info = await probe.health();
     if (info['name'] != 'Papo') throw ApiException(0, 'Esse endereço não é um servidor Papo.');
     settings.serverUrl = url;
-    api = Api(url);
+    api = _newApi(url);
     notifyListeners();
     return info;
   }
@@ -162,17 +169,47 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> login(String username, String password) async {
-    final res = await api!.post('/api/auth/login', {'username': username, 'password': password}) as Map<String, dynamic>;
+  Api _newApi(String url, {String? token}) => Api(url, token: token)..onUnauthorized = _sessionEnded;
+
+  /// O servidor recusou a sessão deste aparelho: volta para a tela de entrar.
+  void _sessionEnded() {
+    if (me == null) return;
+    _signOut(reason: 'Sua conta foi desconectada deste aparelho. Entre de novo para continuar.');
+  }
+
+  /// Entra na conta. Se ela tiver verificação em 2 etapas, devolve o que falta
+  /// (o código) em vez de entrar.
+  Future<TwoFactorChallenge?> login(String username, String password) async {
+    final res = await api!.post('/api/auth/login', {
+      'username': username,
+      'password': password,
+      'device': await deviceName(),
+    }) as Map<String, dynamic>;
+    final challenge = TwoFactorChallenge.fromResponse(res);
+    if (challenge != null) return challenge;
+    await _afterAuth(res);
+    return null;
+  }
+
+  /// Segunda etapa: código do app autenticador, do e-mail ou de recuperação.
+  Future<void> completeTwoFactor(String ticket, String code) async {
+    final res = await api!.post('/api/auth/2fa', {'ticket': ticket, 'code': code.trim(), 'device': await deviceName()}) as Map<String, dynamic>;
     await _afterAuth(res);
   }
 
-  Future<void> register(String username, String displayName, String password, {String? email}) async {
+  /// Manda de novo o código por e-mail. Devolve o e-mail (escondido).
+  Future<String> resendTwoFactorCode(String ticket) async {
+    final res = await api!.post('/api/auth/2fa/resend', {'ticket': ticket}) as Map<String, dynamic>;
+    return (res['email'] ?? '') as String;
+  }
+
+  Future<void> register(String username, String displayName, String password, {required String email}) async {
     final res = await api!.post('/api/auth/register', {
       'username': username,
       'displayName': displayName,
       'password': password,
-      if (email != null && email.isNotEmpty) 'email': email,
+      'email': email,
+      'device': await deviceName(),
     }) as Map<String, dynamic>;
     await _afterAuth(res);
   }
@@ -183,27 +220,33 @@ class AppState extends ChangeNotifier {
     return (res['email'] ?? '') as String;
   }
 
-  /// Confere o código do e-mail, troca a senha e já entra na conta.
-  Future<void> resetPassword(String login, String code, String newPassword) async {
-    final res = await api!.post('/api/auth/reset', {'login': login.trim(), 'code': code.trim(), 'password': newPassword}) as Map<String, dynamic>;
+  /// Confere o código do e-mail, troca a senha e já entra na conta (ou devolve a
+  /// segunda etapa, se a conta tiver verificação em 2 etapas).
+  Future<TwoFactorChallenge?> resetPassword(String login, String code, String newPassword) async {
+    final res = await api!.post('/api/auth/reset', {
+      'login': login.trim(),
+      'code': code.trim(),
+      'password': newPassword,
+      'device': await deviceName(),
+    }) as Map<String, dynamic>;
+    final challenge = TwoFactorChallenge.fromResponse(res);
+    if (challenge != null) return challenge;
     await _afterAuth(res);
+    return null;
   }
 
   /// Renova a sessão sem pedir senha (a sessão vale 1 ano a partir de cada abertura do app).
   Future<void> _refreshSession() async {
     try {
-      final res = await api!.post('/api/auth/refresh', {}) as Map<String, dynamic>;
-      final token = res['token'];
-      if (token is String && token.isNotEmpty) {
-        settings.token = token;
-        api!.token = token;
-      }
+      final res = await api!.post('/api/auth/refresh', {'device': await deviceName()}) as Map<String, dynamic>;
+      _useToken(res['token']);
     } catch (_) {
       // Sem problema: a sessão atual continua valendo.
     }
   }
 
   Future<void> _afterAuth(Map<String, dynamic> res) async {
+    signedOutReason = null;
     final token = res['token'] as String;
     settings.token = token;
     api!.token = token;
@@ -250,12 +293,24 @@ class AppState extends ChangeNotifier {
         realtimeConnected = c;
         notifyListeners();
       },
+      // Não consegue reconectar: confere se a sessão ainda vale (se não valer, sai).
+      onTrouble: () => api?.get('/api/me').catchError((_) => null),
     )..connect();
   }
 
   void reconnectRealtimeIfNeeded() => _rt?.reconnectNow();
 
+  /// Sai da conta neste aparelho (e avisa o servidor, que tira o aparelho da lista).
   void logout() {
+    final a = api;
+    if (a?.token != null) unawaited(a!.post('/api/auth/logout').catchError((_) => null));
+    _signOut();
+  }
+
+  void _signOut({String? reason}) {
+    onSignedOut?.call();
+    if (incomingCalls.isNotEmpty) sounds.stopRing();
+    signedOutReason = reason;
     _rt?.close();
     _rt = null;
     _typingSweep?.cancel();
@@ -624,13 +679,80 @@ class AppState extends ChangeNotifier {
   Future<void> updateProfile(Map<String, dynamic> changes) async {
     final res = await api!.patch('/api/me', changes) as Map<String, dynamic>;
     // Trocar a senha encerra as outras sessões e devolve uma nova para este aparelho.
-    final token = res['token'];
+    _useToken(res['token']);
+    me = SelfUser.fromJson(res);
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Segurança
+  // ---------------------------------------------------------------------------
+  void _applySelf(Map<String, dynamic> res) {
+    if (res['id'] is String) me = SelfUser.fromJson(res);
+    notifyListeners();
+  }
+
+  Future<SecurityInfo> securityInfo() async => SecurityInfo.fromJson(await api!.get('/api/me/security') as Map<String, dynamic>);
+
+  /// Manda o código para confirmar o e-mail. Devolve o e-mail (escondido), ou null se já estava confirmado.
+  Future<String?> sendEmailCode() async {
+    final res = await api!.post('/api/me/email/send-code') as Map<String, dynamic>;
+    if (res['alreadyVerified'] == true) {
+      await refreshMe();
+      return null;
+    }
+    return (res['email'] ?? '') as String;
+  }
+
+  Future<void> verifyEmail(String code) async => _applySelf(await api!.post('/api/me/email/verify', {'code': code.trim()}) as Map<String, dynamic>);
+
+  Future<void> refreshMe() async => _applySelf(await api!.get('/api/me') as Map<String, dynamic>);
+
+  /// App autenticador, passo 1: devolve (chave, link otpauth://) para o QR code.
+  Future<(String, String)> startTotpSetup(String password) async {
+    final res = await api!.post('/api/me/2fa/totp/setup', {'password': password}) as Map<String, dynamic>;
+    return (res['secret'] as String, res['uri'] as String);
+  }
+
+  /// App autenticador, passo 2: confere o primeiro código e liga. Devolve os códigos de recuperação.
+  Future<List<String>> enableTotp(String code) async {
+    final res = await api!.post('/api/me/2fa/totp/enable', {'code': code.trim()}) as Map<String, dynamic>;
+    _applySelf(res);
+    return (res['backupCodes'] as List).cast<String>();
+  }
+
+  /// Liga a verificação por e-mail. Devolve os códigos de recuperação.
+  Future<List<String>> enableEmailTwoFactor(String password) async {
+    final res = await api!.post('/api/me/2fa/email/enable', {'password': password}) as Map<String, dynamic>;
+    _applySelf(res);
+    return (res['backupCodes'] as List).cast<String>();
+  }
+
+  Future<void> disableTwoFactor(String password) async =>
+      _applySelf(await api!.post('/api/me/2fa/disable', {'password': password}) as Map<String, dynamic>);
+
+  Future<List<String>> newBackupCodes(String password) async {
+    final res = await api!.post('/api/me/2fa/backup-codes', {'password': password}) as Map<String, dynamic>;
+    return (res['backupCodes'] as List).cast<String>();
+  }
+
+  Future<List<DeviceSession>> deviceSessions() async =>
+      (await api!.get('/api/me/sessions') as List).map((s) => DeviceSession.fromJson(s as Map<String, dynamic>)).toList();
+
+  Future<void> disconnectDevice(String id) async => api!.delete('/api/me/sessions/${Uri.encodeComponent(id)}');
+
+  /// Desconecta todos os outros aparelhos (este continua, com uma sessão nova).
+  Future<void> disconnectOtherDevices() async {
+    final res = await api!.post('/api/me/sessions/logout-others') as Map<String, dynamic>;
+    _useToken(res['token']);
+  }
+
+  void _useToken(Object? token) {
     if (token is String && token.isNotEmpty) {
       settings.token = token;
       api!.token = token;
+      _rt?.token = token; // a conexão em tempo real continua; ao reconectar usa a nova
     }
-    me = SelfUser.fromJson(res);
-    notifyListeners();
   }
 
   // ---------------------------------------------------------------------------
@@ -705,6 +827,12 @@ class AppState extends ChangeNotifier {
       case 'self.update':
         me = SelfUser.fromJson(d);
         break;
+
+      case 'session.revoked':
+        // Confere antes de sair: se a sessão deste aparelho ainda vale (ex.: acabou de
+        // ganhar uma nova), só reconecta. Se não vale, o servidor responde 401 e sai.
+        api?.get('/api/me').catchError((_) => null);
+        return;
 
       case 'user.update':
         _applyUserUpdate(User.fromJson(d));

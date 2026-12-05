@@ -20,6 +20,10 @@ class AppSettings extends ChangeNotifier {
   bool askedEmail(String userId) => _p.getBool('askedEmail_$userId') ?? false;
   void setAskedEmail(String userId) => _set('askedEmail_$userId', true);
 
+  /// Já perguntamos se a pessoa quer confirmar o e-mail (por conta).
+  bool askedVerify(String userId) => _p.getBool('askedVerify_$userId') ?? false;
+  void setAskedVerify(String userId) => _set('askedVerify_$userId', true);
+
   String? get token => _p.getString('token');
   set token(String? v) => _set('token', v);
 

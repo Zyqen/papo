@@ -9,9 +9,14 @@ typedef RealtimeHandler = void Function(String type, Map<String, dynamic> data);
 /// Conexão WebSocket com reconexão automática.
 class Realtime {
   final String baseUrl;
-  final String token;
+
+  /// Sessão usada para conectar (pode ser trocada: vale na próxima reconexão).
+  String token;
   final RealtimeHandler onEvent;
   final void Function(bool connected)? onStatus;
+
+  /// Várias tentativas seguidas de reconectar falharam (ex.: a sessão foi encerrada).
+  final void Function()? onTrouble;
 
   WebSocketChannel? _ch;
   StreamSubscription? _sub;
@@ -21,7 +26,7 @@ class Realtime {
   bool _closed = false;
   bool connected = false;
 
-  Realtime({required this.baseUrl, required this.token, required this.onEvent, this.onStatus});
+  Realtime({required this.baseUrl, required this.token, required this.onEvent, this.onStatus, this.onTrouble});
 
   Uri get _wsUri {
     final u = Uri.parse(baseUrl);
@@ -77,6 +82,7 @@ class Realtime {
     if (_closed) return;
     _reconnect?.cancel();
     _attempt++;
+    if (_attempt == 3) onTrouble?.call();
     final delay = min(15000, 500 * pow(2, min(_attempt, 5)).toInt()) + Random().nextInt(500);
     _reconnect = Timer(Duration(milliseconds: delay), () {
       _sub?.cancel();

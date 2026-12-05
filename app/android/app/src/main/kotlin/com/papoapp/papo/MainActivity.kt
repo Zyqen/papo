@@ -45,6 +45,17 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        // Nome do aparelho para a lista "Aparelhos conectados" (ex.: "Samsung SM-A515F").
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "papo/device").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "model" -> {
+                    val brand = Build.MANUFACTURER.orEmpty().replaceFirstChar { it.uppercase() }
+                    val model = Build.MODEL.orEmpty()
+                    result.success(if (brand.isEmpty() || model.startsWith(brand, ignoreCase = true)) model else "$brand $model")
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "papo/update").setMethodCallHandler { call, result ->
             when (call.method) {
                 "abi" -> result.success(Build.SUPPORTED_ABIS.firstOrNull() ?: "")

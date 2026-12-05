@@ -15,6 +15,7 @@ import 'dialogs.dart';
 import 'friends_page.dart';
 import 'members_panel.dart';
 import 'navigation.dart';
+import 'security_settings.dart';
 import 'settings_page.dart';
 import 'update_prompt.dart';
 
