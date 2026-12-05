@@ -26,7 +26,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.papoapp.papo"
+        applicationId = "io.github.zyqen.papo"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
