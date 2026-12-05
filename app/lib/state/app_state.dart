@@ -72,6 +72,20 @@ class AppState extends ChangeNotifier {
   /// Avisado quando a conta sai deste aparelho (para encerrar a chamada).
   VoidCallback? onSignedOut;
 
+  /// Quantas contas dá para guardar no aparelho.
+  static const maxAccounts = 5;
+
+  /// Está na tela de entrar para adicionar mais uma conta (as outras continuam salvas).
+  bool addingAccount = false;
+
+  /// Nome de usuário para já vir preenchido na tela de entrar.
+  String? loginPrefill;
+
+  List<SavedAccount> get savedAccounts => settings.accounts;
+
+  /// Contas salvas que dá para abrir agora (a sessão ainda vale), menos a aberta.
+  List<SavedAccount> get otherAccounts => savedAccounts.where((a) => a.id != me?.id).toList();
+
   final Map<String, Friend> friends = {};
   final Map<String, String> presences = {};
   final Map<String, Channel> dms = {};
@@ -134,6 +148,14 @@ class AppState extends ChangeNotifier {
         unawaited(_refreshSession());
       } on ApiException catch (e) {
         if (e.status == 401) {
+          // A sessão acabou (ex.: desconectada em outro aparelho): a conta fica na
+          // lista, mas pede a senha de novo.
+          final acc = settings.accounts.where((a) => a.token == token).firstOrNull;
+          if (acc != null) {
+            _saveAccount(acc.withToken(null));
+            loginPrefill = acc.username;
+            signedOutReason = 'Sua sessão acabou. Entre de novo para continuar.';
+          }
           settings.token = null;
           api!.token = null;
           me = null;
@@ -164,6 +186,7 @@ class AppState extends ChangeNotifier {
   /// Abre a tela para digitar outro endereço de servidor.
   void forgetServer() {
     logout();
+    settings.accounts = const []; // as contas eram do outro servidor
     settings.serverUrl = '';
     api = null;
     notifyListeners();
@@ -173,8 +196,106 @@ class AppState extends ChangeNotifier {
 
   /// O servidor recusou a sessão deste aparelho: volta para a tela de entrar.
   void _sessionEnded() {
-    if (me == null) return;
+    final m = me;
+    if (m == null) return;
+    _saveAccount(SavedAccount.of(m, null)); // continua na lista, mas precisa da senha
+    loginPrefill = m.username;
     _signOut(reason: 'Sua conta foi desconectada deste aparelho. Entre de novo para continuar.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Várias contas
+  // ---------------------------------------------------------------------------
+  void _saveAccount(SavedAccount acc, {bool toFront = false}) {
+    final list = [...settings.accounts];
+    final i = list.indexWhere((a) => a.id == acc.id);
+    if (i >= 0 && !toFront) {
+      list[i] = acc;
+    } else {
+      if (i >= 0) list.removeAt(i);
+      list.insert(0, acc);
+    }
+    settings.accounts = list.take(maxAccounts).toList();
+  }
+
+  /// Guarda (ou atualiza) a conta aberta agora na lista do aparelho.
+  void _rememberAccount({bool toFront = false}) {
+    final m = me;
+    final t = api?.token;
+    if (m != null && t != null) _saveAccount(SavedAccount.of(m, t), toFront: toFront);
+  }
+
+  /// Tira uma conta (que não é a aberta) do aparelho, encerrando a sessão dela.
+  void removeAccount(SavedAccount acc) {
+    if (acc.id == me?.id) return logout();
+    final url = serverUrl;
+    if (acc.token != null && url != null) unawaited(Api(url, token: acc.token).post('/api/auth/logout').catchError((_) => null));
+    settings.accounts = settings.accounts.where((a) => a.id != acc.id).toList();
+    notifyListeners();
+  }
+
+  /// Troca para outra conta guardada. Se a sessão dela acabou, abre a tela de entrar
+  /// com o usuário já preenchido.
+  Future<void> switchAccount(SavedAccount acc) async {
+    if (acc.id == me?.id) return;
+    _rememberAccount();
+    final url = serverUrl;
+    if (url == null) return;
+    _clearSession();
+    addingAccount = false;
+    signedOutReason = null;
+    loginPrefill = acc.username;
+    if (acc.token == null) {
+      settings.token = null;
+      api = _newApi(url);
+      notifyListeners();
+      return;
+    }
+    booting = true;
+    notifyListeners();
+    settings.token = acc.token;
+    api = _newApi(url, token: acc.token);
+    try {
+      await _bootstrap();
+      unawaited(_refreshSession());
+    } on ApiException catch (e) {
+      if (e.status == 401) {
+        _saveAccount(acc.withToken(null));
+        settings.token = null;
+        api!.token = null;
+        me = null;
+        signedOutReason = 'A sessão de @${acc.username} acabou. Entre de novo para continuar.';
+      } else {
+        bootError = e.message;
+      }
+    }
+    booting = false;
+    notifyListeners();
+  }
+
+  /// Vai para a tela de entrar para adicionar outra conta (esta continua salva).
+  bool startAddingAccount() {
+    if (savedAccounts.length >= maxAccounts && savedAccounts.any((a) => a.id == me?.id)) return false;
+    _rememberAccount();
+    _clearSession();
+    settings.token = null;
+    api?.token = null;
+    addingAccount = true;
+    signedOutReason = null;
+    loginPrefill = null;
+    notifyListeners();
+    return true;
+  }
+
+  /// Desistiu de adicionar: volta para a última conta usada.
+  Future<void> cancelAddingAccount() async {
+    addingAccount = false;
+    final back = savedAccounts.where((a) => a.token != null).firstOrNull;
+    if (back != null) {
+      await switchAccount(back);
+    } else {
+      notifyListeners();
+    }
   }
 
   /// Entra na conta. Se ela tiver verificação em 2 etapas, devolve o que falta
@@ -247,6 +368,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> _afterAuth(Map<String, dynamic> res) async {
     signedOutReason = null;
+    addingAccount = false;
+    loginPrefill = null;
     final token = res['token'] as String;
     settings.token = token;
     api!.token = token;
@@ -278,6 +401,7 @@ class AppState extends ChangeNotifier {
       ..clear()
       ..addAll((results[3] as List).map((s) => Server.fromJson(s as Map<String, dynamic>)));
     bootError = null;
+    _rememberAccount(toFront: true);
     _connectRealtime();
     _typingSweep?.cancel();
     _typingSweep = Timer.periodic(const Duration(seconds: 2), (_) => _sweepTyping());
@@ -301,21 +425,32 @@ class AppState extends ChangeNotifier {
   void reconnectRealtimeIfNeeded() => _rt?.reconnectNow();
 
   /// Sai da conta neste aparelho (e avisa o servidor, que tira o aparelho da lista).
+  /// A conta sai também da lista de contas salvas.
   void logout() {
     final a = api;
     if (a?.token != null) unawaited(a!.post('/api/auth/logout').catchError((_) => null));
+    final id = me?.id;
+    if (id != null) settings.accounts = settings.accounts.where((x) => x.id != id).toList();
+    loginPrefill = null;
     _signOut();
   }
 
   void _signOut({String? reason}) {
+    _clearSession();
+    signedOutReason = reason;
+    addingAccount = false;
+    settings.token = null;
+    api?.token = null;
+    notifyListeners();
+  }
+
+  /// Fecha a conta aberta neste app (conexão, conversas, chamada), sem mexer nas salvas.
+  void _clearSession() {
     onSignedOut?.call();
     if (incomingCalls.isNotEmpty) sounds.stopRing();
-    signedOutReason = reason;
     _rt?.close();
     _rt = null;
     _typingSweep?.cancel();
-    settings.token = null;
-    api?.token = null;
     me = null;
     friends.clear();
     presences.clear();
@@ -327,8 +462,10 @@ class AppState extends ChangeNotifier {
     incomingCalls.clear();
     selectedServerId = null;
     selectedDmId = null;
+    lastChannelByServer.clear();
+    activeChannelId = null;
     realtimeConnected = false;
-    notifyListeners();
+    bootError = null;
   }
 
   void send(String t, Map<String, dynamic> d) => _rt?.send(t, d);
@@ -679,8 +816,9 @@ class AppState extends ChangeNotifier {
   Future<void> updateProfile(Map<String, dynamic> changes) async {
     final res = await api!.patch('/api/me', changes) as Map<String, dynamic>;
     // Trocar a senha encerra as outras sessões e devolve uma nova para este aparelho.
-    _useToken(res['token']);
     me = SelfUser.fromJson(res);
+    _useToken(res['token']);
+    _rememberAccount();
     notifyListeners();
   }
 
@@ -688,7 +826,10 @@ class AppState extends ChangeNotifier {
   // Segurança
   // ---------------------------------------------------------------------------
   void _applySelf(Map<String, dynamic> res) {
-    if (res['id'] is String) me = SelfUser.fromJson(res);
+    if (res['id'] is String) {
+      me = SelfUser.fromJson(res);
+      _rememberAccount();
+    }
     notifyListeners();
   }
 
@@ -752,6 +893,7 @@ class AppState extends ChangeNotifier {
       settings.token = token;
       api!.token = token;
       _rt?.token = token; // a conexão em tempo real continua; ao reconectar usa a nova
+      _rememberAccount();
     }
   }
 
@@ -826,6 +968,7 @@ class AppState extends ChangeNotifier {
 
       case 'self.update':
         me = SelfUser.fromJson(d);
+        _rememberAccount(); // nome e foto atualizados na lista de contas
         break;
 
       case 'session.revoked':

@@ -1,5 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models.dart';
 
 /// Preferências salvas no aparelho.
 class AppSettings extends ChangeNotifier {
@@ -26,6 +30,19 @@ class AppSettings extends ChangeNotifier {
 
   String? get token => _p.getString('token');
   set token(String? v) => _set('token', v);
+
+  /// Contas guardadas neste aparelho (a primeira é a usada por último).
+  List<SavedAccount> get accounts {
+    final raw = _p.getString('accounts');
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      return (jsonDecode(raw) as List).map((a) => SavedAccount.fromJson((a as Map).cast<String, dynamic>())).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  set accounts(List<SavedAccount> v) => _set('accounts', v.isEmpty ? null : jsonEncode(v.map((a) => a.toJson()).toList()));
 
   // ---- voz ----
   bool get noiseSuppression => _p.getBool('noiseSuppression') ?? true;

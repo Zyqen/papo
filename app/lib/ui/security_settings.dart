@@ -1020,6 +1020,7 @@ Future<void> maybeAskForEmail(BuildContext context) async {
     title: 'Confirme seu e-mail',
     message: 'Leva 30 segundos e deixa a sua conta mais segura: assim só você consegue recuperar a senha.',
     ok: 'Confirmar agora',
+    cancel: 'Depois',
   );
   if (go && context.mounted) await verifyEmailDialog(context);
 }

@@ -8,6 +8,7 @@ import '../models.dart';
 import '../state/app_state.dart';
 import '../state/call_controller.dart';
 import '../theme.dart';
+import 'account_switcher.dart';
 import 'call_view.dart';
 import 'chat_view.dart';
 import 'common.dart';
@@ -706,10 +707,13 @@ class UserPanel extends StatelessWidget {
         ),
       const PopupMenuDivider(),
       menuItem('profile', Icons.edit_rounded, 'Editar perfil'),
+      menuItem('switch', Icons.switch_account_rounded, 'Trocar de conta'),
     ]);
     if (v == null || !context.mounted) return;
     if (v == 'profile') {
       await openSettings(context);
+    } else if (v == 'switch') {
+      await showAccountSwitcher(context);
     } else {
       await runWithToast(context, () => app.updateProfile({'statusPref': v}));
     }
@@ -732,7 +736,7 @@ class UserPanel extends StatelessWidget {
               borderRadius: BorderRadius.circular(8),
               onTap: () {
                 final box = bctx.findRenderObject() as RenderBox;
-                _status(context, box.localToGlobal(const Offset(0, -230)));
+                _status(context, box.localToGlobal(const Offset(0, -280)));
               },
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),

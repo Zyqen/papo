@@ -282,14 +282,21 @@ Future<T?> runWithToast<T>(BuildContext context, Future<T> Function() fn, {Strin
   }
 }
 
-Future<bool> confirm(BuildContext context, {required String title, required String message, String ok = 'Confirmar', bool danger = false}) async {
+Future<bool> confirm(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String ok = 'Confirmar',
+  String cancel = 'Cancelar',
+  bool danger = false,
+}) async {
   final r = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: Text(title),
       content: Text(message, style: const TextStyle(color: P.textMuted)),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar', style: TextStyle(color: P.textMuted))),
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(cancel, style: const TextStyle(color: P.textMuted))),
         FilledButton(
           style: danger ? FilledButton.styleFrom(backgroundColor: P.red) : null,
           onPressed: () => Navigator.pop(ctx, true),

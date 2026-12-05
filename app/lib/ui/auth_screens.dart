@@ -156,9 +156,37 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   void initState() {
     super.initState();
+    user.text = context.read<AppState>().loginPrefill ?? '';
     pass.addListener(() {
       if (registering) setState(() {});
     });
+  }
+
+  /// Toque numa conta salva: entra direto, ou (se a sessão acabou) preenche o usuário.
+  Future<void> _useSaved(SavedAccount acc) async {
+    final app = context.read<AppState>();
+    if (acc.token == null) {
+      setState(() {
+        registering = false;
+        user.text = acc.username;
+        error = null;
+      });
+      return;
+    }
+    setState(() => busy = true);
+    await app.switchAccount(acc);
+    if (mounted) setState(() => busy = false);
+  }
+
+  Future<void> _removeSaved(SavedAccount acc) async {
+    final ok = await confirm(
+      context,
+      title: 'Tirar @${acc.username} deste aparelho?',
+      message: 'A conta continua existindo. Para usar de novo aqui, vai precisar da senha.',
+      ok: 'Tirar',
+      danger: true,
+    );
+    if (ok && mounted) context.read<AppState>().removeAccount(acc);
   }
 
   Future<void> _submit() async {
@@ -196,20 +224,55 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
+    final adding = app.addingAccount;
+    final saved = adding ? const <SavedAccount>[] : app.savedAccounts;
+    final back = adding ? app.savedAccounts.where((a) => a.token != null).firstOrNull : null;
     return _AuthBackground(
       child: AutofillGroup(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (back != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: busy ? null : app.cancelAddingAccount,
+                  icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                  label: Text('Voltar para ${back.displayName}'),
+                ),
+              ),
             const Center(child: Logo(size: 56)),
             const SizedBox(height: 16),
-            Text(registering ? 'Criar sua conta' : 'Que bom te ver!', textAlign: TextAlign.center, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+            Text(
+              registering ? 'Criar sua conta' : (adding ? 'Adicionar conta' : 'Que bom te ver!'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+            ),
             const SizedBox(height: 6),
             Text(
-              registering ? 'Leva 10 segundos. Seus amigos vão te achar pelo nome de usuário.' : 'Entre uma vez e o Papo lembra de você.',
+              registering
+                  ? 'Leva 10 segundos. Seus amigos vão te achar pelo nome de usuário.'
+                  : (adding ? 'Entre com outra conta. A sua conta atual continua salva neste aparelho.' : 'Entre uma vez e o Papo lembra de você.'),
               textAlign: TextAlign.center,
               style: const TextStyle(color: P.textMuted),
             ),
+            if (!registering && saved.isNotEmpty) ...[
+              _authLabel('CONTAS NESTE APARELHO'),
+              for (final acc in saved)
+                _SavedAccountTile(
+                  account: acc,
+                  onTap: busy ? null : () => _useSaved(acc),
+                  onRemove: busy ? null : () => _removeSaved(acc),
+                ),
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Row(children: [
+                  Expanded(child: Divider()),
+                  Padding(padding: EdgeInsets.symmetric(horizontal: 10), child: Text('ou entre com outra', style: TextStyle(color: P.textFaint, fontSize: 12))),
+                  Expanded(child: Divider()),
+                ]),
+              ),
+            ],
             if (app.signedOutReason != null && !registering) ...[
               const SizedBox(height: 16),
               Container(
@@ -616,6 +679,57 @@ class _TwoFactorScreenState extends State<TwoFactorScreen> {
                 : 'Perdeu o acesso? Usar um código de recuperação'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+
+/// Conta salva na tela de entrar: um toque e já entra.
+class _SavedAccountTile extends StatelessWidget {
+  final SavedAccount account;
+  final VoidCallback? onTap;
+  final VoidCallback? onRemove;
+  const _SavedAccountTile({required this.account, this.onTap, this.onRemove});
+
+  @override
+  Widget build(BuildContext context) {
+    final expired = account.token == null;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: P.bg3,
+        borderRadius: BorderRadius.circular(12),
+        child: Semantics(
+          button: onTap != null,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+              child: Row(children: [
+                Avatar(user: account.user, size: 38, ringColor: P.bg3),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(account.displayName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    Text(
+                      expired ? '@${account.username} · digite a senha' : '@${account.username}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: expired ? P.yellow : P.textFaint, fontSize: 12.5),
+                    ),
+                  ]),
+                ),
+                IconButton(
+                  tooltip: 'Tirar deste aparelho',
+                  onPressed: onRemove,
+                  icon: const Icon(Icons.close_rounded, size: 18, color: P.textFaint),
+                ),
+              ]),
+            ),
+          ),
+        ),
       ),
     );
   }

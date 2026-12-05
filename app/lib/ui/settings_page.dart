@@ -15,6 +15,7 @@ import '../state/app_state.dart';
 import '../state/call_controller.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'account_switcher.dart';
 import 'image_utils.dart';
 import 'security_settings.dart';
 import 'settings_widgets.dart';
@@ -354,14 +355,33 @@ class _SecurityShortcut extends StatelessWidget {
 class _LogoutCard extends StatelessWidget {
   const _LogoutCard();
   @override
-  Widget build(BuildContext context) => SettingsCard(title: 'Sessão', children: [
-        Row(children: [
-          const Expanded(child: Text('Sair desta conta neste aparelho.', style: TextStyle(color: P.textMuted))),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(backgroundColor: P.red),
+  Widget build(BuildContext context) {
+    final others = context.watch<AppState>().otherAccounts.length;
+    return SettingsCard(
+      title: 'Contas neste aparelho',
+      subtitle: others == 0
+          ? 'Use mais de uma conta no Papo e troque com um toque, sem digitar a senha.'
+          : 'Você tem mais ${others == 1 ? '1 conta salva' : '$others contas salvas'} aqui.',
+      children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          FilledButton.tonalIcon(
+            onPressed: () => showAccountSwitcher(context),
+            icon: const Icon(Icons.switch_account_rounded, size: 18),
+            label: Text(others == 0 ? 'Adicionar conta' : 'Trocar de conta'),
+          ),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(foregroundColor: P.red, side: BorderSide(color: P.red.withValues(alpha: 0.5))),
             onPressed: () async {
-              if (!await confirm(context, title: 'Sair da conta?', message: 'Você vai precisar entrar de novo.', ok: 'Sair', danger: true)) return;
-              if (!context.mounted) return;
+              final ok = await confirm(
+                context,
+                title: 'Sair da conta?',
+                message: others == 0
+                    ? 'Você vai precisar da senha para entrar de novo.'
+                    : 'Esta conta sai deste aparelho (as outras continuam). Para voltar, vai precisar da senha.',
+                ok: 'Sair',
+                danger: true,
+              );
+              if (!ok || !context.mounted) return;
               final call = context.read<CallController>();
               final app = context.read<AppState>();
               Navigator.of(context).popUntil((r) => r.isFirst);
@@ -372,7 +392,9 @@ class _LogoutCard extends StatelessWidget {
             label: const Text('Sair'),
           ),
         ]),
-      ]);
+      ],
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------

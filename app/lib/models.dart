@@ -160,6 +160,45 @@ class DeviceSession {
       );
 }
 
+/// Conta guardada neste aparelho (para trocar de conta sem digitar a senha).
+class SavedAccount {
+  final String id;
+  final String username;
+  final String displayName;
+  final String? avatarUrl;
+  final int accent;
+
+  /// Sessão da conta. null = precisa entrar de novo (a sessão acabou).
+  final String? token;
+  const SavedAccount({required this.id, required this.username, required this.displayName, this.avatarUrl, this.accent = 0, this.token});
+
+  factory SavedAccount.of(User u, String? token) =>
+      SavedAccount(id: u.id, username: u.username, displayName: u.displayName, avatarUrl: u.avatarUrl, accent: u.accent, token: token);
+
+  User get user => User(id: id, username: username, displayName: displayName, avatarUrl: avatarUrl, accent: accent);
+
+  SavedAccount withToken(String? t) =>
+      SavedAccount(id: id, username: username, displayName: displayName, avatarUrl: avatarUrl, accent: accent, token: t);
+
+  factory SavedAccount.fromJson(Map<String, dynamic> j) => SavedAccount(
+        id: j['id'] as String,
+        username: (j['username'] ?? '') as String,
+        displayName: (j['displayName'] ?? j['username'] ?? '?') as String,
+        avatarUrl: j['avatarUrl'] as String?,
+        accent: (j['accent'] as num?)?.toInt() ?? 0,
+        token: j['token'] as String?,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'username': username,
+        'displayName': displayName,
+        'avatarUrl': avatarUrl,
+        'accent': accent,
+        'token': token,
+      };
+}
+
 class Friend {
   final User user;
   final String status; // accepted | incoming | outgoing
